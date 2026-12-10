@@ -1,0 +1,24 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Coleção de disponibilidades dos professores
+    // Permite envio de disponibilidade sem login, com validação básica de campos.
+    // Para produção com maior controle de acesso, recomenda-se habilitar Firebase Auth.
+    match /teacher_availabilities/{teacherId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.name is string
+        && request.resource.data.name.size() > 1
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.subjects is string
+        && request.resource.data.segments is list
+        && request.resource.data.segments.size() >= 1
+        && request.resource.data.segments.size() <= 3;
+      allow delete: if true;
+    }
+
+    match /app_settings/{docId} {
+      allow read, write: if true;
+    }
+  }
+}

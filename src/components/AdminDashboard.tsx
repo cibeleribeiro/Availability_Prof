@@ -1,0 +1,5211 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  BookOpen,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Cloud,
+  CloudOff,
+  Database,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  FileText,
+  FolderUp,
+  GripVertical,
+  KeyRound,
+  Lock,
+  LogOut,
+  MapPin,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Search,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Sunset,
+  Tag,
+  Trash2,
+  Undo2,
+  Upload,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  DAYS,
+  DEFAULT_GROUP_SIGLAS,
+  DEFAULT_LOCATION_TAGS,
+  SEGMENTS,
+  SEGMENT_LIST,
+  SUBJECT_COLOR_LEGEND,
+  type CellColorMode,
+  type CellLabelMode,
+  type DayKey,
+  type OverlapConflict,
+  type SegmentKey,
+  type TeacherRecord,
+  cloneAvailability,
+  countTotalSlots,
+  detectOverlaps,
+  detectRoomConflicts,
+  getAllTeacherLocations,
+  getCellDisplayLabel,
+  getCellOverlaps,
+  getCellRoomConflicts,
+  getDayLabel,
+  getDayShort,
+  getEffectiveSlotLocations,
+  getExplicitSlotLocation,
+  getLocationColorTheme,
+  getLocationTagClasses,
+  getOriginalAvailability,
+  getSlotGroup,
+  getSlotLocationOccupancy,
+  getSubjectColorTheme,
+  getTeacherRoomConflictsForCell,
+  groupSlotsByPeriod,
+  isSlotAllowedOnDay,
+  isTeacherModifiedByAdmin,
+  teacherSlotMatchesLocation,
+} from '../data/schedules';
+import { GridImageActions } from './GridImageActions';
+import {
+  addCustomLocationTag,
+  addGroupSigla,
+  addTeacherSlot,
+  deleteTeacher,
+  getAdminPassword,
+  importTeachersBatch,
+  isFirebaseConfigured,
+  moveTeacherSlot,
+  permanentlyDeleteTeacherSlot,
+  removeGroupSigla,
+  removeLocationTag,
+  removeTeacherSlot,
+  resetTeacherToOriginal,
+  restoreDefaultLocationTags,
+  saveTeacher,
+  seedDemoTeachers,
+  setCustomAdminPassword,
+  setEnabledGroupSiglas,
+  setTeacherSlotGroup,
+  setTeacherSlotLocation,
+  subscribeEnabledGroupSiglas,
+  subscribeGroupSiglas,
+  subscribeLocationTags,
+  updateTeacherGroups,
+  updateTeacherLocations,
+} from '../services/storage';
+import {
+  exportExcelByGrid,
+  exportExcelByLocation,
+  exportExcelByTeacher,
+  exportToCsv,
+  exportToExcel,
+  exportToJsonBackup,
+} from '../services/exportUtils';
+import {
+  type MultiExcelParseResult,
+  type ParsedExcelResult,
+  downloadExcelTemplate,
+  extractFilesFromDataTransfer,
+  filterSpreadsheetFiles,
+  mergeImportedIntoExisting,
+  mergeParsedExcelBatches,
+  parseMultipleExcelFiles,
+} from '../services/importExcel';
+import { AdminTeacherScheduleModal } from './AdminTeacherScheduleModal';
+import {
+  AdminByLocationView,
+  AdminByTeacherView,
+} from './AdminScheduleViews';
+import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
+import { LocationTagPicker } from './LocationTagPicker';
+
+interface AdminDashboardProps {
+  teachers: TeacherRecord[];
+  isAuthenticated: boolean;
+  onLogin: () => void;
+  onLogout: () => void;
+  onEditTeacher: (teacher: TeacherRecord) => void;
+}
+
+type AdminTab =
+  | 'consolidated'
+  | 'by_teacher'
+  | 'by_location'
+  | 'teachers'
+  | 'exports';
+
+interface MatrixDragState {
+  teacherId: string;
+  segment: SegmentKey;
+  fromDay: DayKey;
+  fromSlotId: string;
+}
+
+export function AdminDashboard({
+  teachers,
+  isAuthenticated,
+  onLogin,
+  onLogout,
+  onEditTeacher,
+}: AdminDashboardProps) {
+  const [passwordInput, setPasswordInput] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('consolidated');
+  const [selectedViewTeacherId, setSelectedViewTeacherId] = useState<string>('');
+  const [matrixSegment, setMatrixSegment] = useState<SegmentKey>('infantil');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [segmentFilter, setSegmentFilter] = useState<SegmentKey | 'all'>('all');
+  const [locationFilter, setLocationFilter] = useState<string>('all');
+
+  // Tags de locais de aula (catálogo padrão + novas tags criadas pela coordenação)
+  const [catalogTags, setCatalogTags] = useState<string[]>(DEFAULT_LOCATION_TAGS);
+  const [, setCustomLocationTags] = useState<string[]>([]);
+  const [editingTagsTeacherId, setEditingTagsTeacherId] = useState<string | null>(null);
+  const [editingGroupsTeacherId, setEditingGroupsTeacherId] = useState<string | null>(null);
+  const [cellTagTeacherId, setCellTagTeacherId] = useState<string | null>(null);
+  const [cellGroupTeacherId, setCellGroupTeacherId] = useState<string | null>(null);
+  const [newGlobalTag, setNewGlobalTag] = useState('');
+  const [locMenuOpen, setLocMenuOpen] = useState(false);
+  const locMenuRef = useRef<HTMLDivElement | null>(null);
+  const [newMenuLocation, setNewMenuLocation] = useState('');
+
+  useEffect(() => {
+    return subscribeLocationTags((allTags, custom) => {
+      setCatalogTags(allTags);
+      setCustomLocationTags(custom);
+    });
+  }, []);
+
+  const allAvailableLocationTags = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    const add = (raw: string) => {
+      const clean = raw.trim().replace(/\s+/g, ' ');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(clean);
+      }
+    };
+    catalogTags.forEach(add);
+    teachers.forEach((t) => getAllTeacherLocations(t).forEach(add));
+    return combined;
+  }, [catalogTags, teachers]);
+
+  // Siglas de grupos/turmas cadastradas na página pela coordenação
+  const [catalogGroupSiglas, setCatalogGroupSiglas] = useState<string[]>(
+    DEFAULT_GROUP_SIGLAS
+  );
+  const [enabledGroupSiglas, setEnabledGroupSiglasState] = useState<string[]>(
+    DEFAULT_GROUP_SIGLAS
+  );
+  const [siglaMenuOpen, setSiglaMenuOpen] = useState(false);
+  const siglaMenuRef = useRef<HTMLDivElement | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [newPageSigla, setNewPageSigla] = useState('');
+  const [cellSiglaTeacherId, setCellSiglaTeacherId] = useState<string | null>(null);
+  const [cellSlotLocTeacherId, setCellSlotLocTeacherId] = useState<string | null>(null);
+  const [newCellSlotLocation, setNewCellSlotLocation] = useState('');
+
+  useEffect(() => {
+    const unsubCatalog = subscribeGroupSiglas((siglas) => {
+      setCatalogGroupSiglas(siglas);
+    });
+    const unsubEnabled = subscribeEnabledGroupSiglas((siglas) => {
+      setEnabledGroupSiglasState(siglas);
+    });
+    return () => {
+      unsubCatalog();
+      unsubEnabled();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!siglaMenuOpen && !exportMenuOpen && !locMenuOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (siglaMenuRef.current && !siglaMenuRef.current.contains(e.target as Node)) {
+        setSiglaMenuOpen(false);
+      }
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+      if (locMenuRef.current && !locMenuRef.current.contains(e.target as Node)) {
+        setLocMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setSiglaMenuOpen(false);
+        setExportMenuOpen(false);
+        setLocMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [siglaMenuOpen, exportMenuOpen, locMenuOpen]);
+
+  const allAvailableGroupSiglas = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    const add = (raw: string) => {
+      const clean = raw.trim().replace(/\s+/g, ' ');
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        combined.push(clean);
+      }
+    };
+    catalogGroupSiglas.forEach(add);
+    teachers.forEach((t) => {
+      (t.groups ?? []).forEach(add);
+      Object.values(t.slotGroups ?? {}).forEach(add);
+    });
+    return combined;
+  }, [catalogGroupSiglas, teachers]);
+
+  const activeGroupSiglas = useMemo(() => {
+    const enabledSet = new Set(
+      enabledGroupSiglas.map((s) => s.trim().toLowerCase()).filter(Boolean)
+    );
+    return allAvailableGroupSiglas.filter((s) => enabledSet.has(s.toLowerCase()));
+  }, [allAvailableGroupSiglas, enabledGroupSiglas]);
+
+  // Drag-and-drop na grade consolidada e por local
+  const [matrixDrag, setMatrixDrag] = useState<MatrixDragState | null>(null);
+  const [matrixDragOverKey, setMatrixDragOverKey] = useState<string | null>(null);
+  const [restrictDragToOriginal, setRestrictDragToOriginal] = useState<boolean>(true);
+  const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('teacher');
+  const [cellColorMode, setCellColorMode] = useState<CellColorMode>('subject');
+  const [showFreeSpaces, setShowFreeSpaces] = useState<boolean>(true);
+
+  // Modais reativos (buscam sempre o estado atualizado de `teachers`)
+  const [selectedCellRef, setSelectedCellRef] = useState<{
+    segment: SegmentKey;
+    day: DayKey;
+    slotId: string;
+    preferredLocation?: string;
+  } | null>(null);
+  const [manageTeacherId, setManageTeacherId] = useState<string | null>(null);
+
+  // Tooltip instantâneo ao passar o mouse sobre o nome do professor (mostra local de aula, sigla e alertas)
+  const [hoveredTeacherTip, setHoveredTeacherTip] = useState<{
+    teacher: TeacherRecord;
+    groupSigla?: string;
+    cellContext?: { segment: SegmentKey; day: DayKey; slotId: string };
+    x: number;
+    y: number;
+    placement: 'top' | 'bottom';
+  } | null>(null);
+
+  function showTeacherLocationTip(
+    teacher: TeacherRecord,
+    e: React.MouseEvent<HTMLElement>,
+    groupSigla?: string,
+    cellContext?: { segment: SegmentKey; day: DayKey; slotId: string }
+  ) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const clampedX = Math.max(130, Math.min(window.innerWidth - 130, centerX));
+    const showBelow = rect.top < 110;
+    setHoveredTeacherTip({
+      teacher,
+      groupSigla: groupSigla?.trim() || undefined,
+      cellContext,
+      x: clampedX,
+      y: showBelow ? rect.bottom + 8 : rect.top - 8,
+      placement: showBelow ? 'bottom' : 'top',
+    });
+  }
+
+  function hideTeacherLocationTip() {
+    setHoveredTeacherTip(null);
+  }
+
+  // Histórico de Desfazer (Voltar) e Refazer mudanças da coordenação
+  interface AdminHistoryEntry {
+    label: string;
+    before: TeacherRecord;
+    after: TeacherRecord;
+  }
+  const [undoStack, setUndoStack] = useState<AdminHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<AdminHistoryEntry[]>([]);
+  const [applyingHistory, setApplyingHistory] = useState(false);
+
+  function cloneTeacherSnapshot(t: TeacherRecord): TeacherRecord {
+    return {
+      ...t,
+      locations: [...(t.locations ?? [])],
+      segments: [...t.segments],
+      availability: cloneAvailability(t.availability),
+      originalSegments: t.originalSegments ? [...t.originalSegments] : [...t.segments],
+      originalAvailability: t.originalAvailability
+        ? cloneAvailability(t.originalAvailability)
+        : cloneAvailability(t.availability),
+      slotGroups: { ...(t.slotGroups ?? {}) },
+      originalSlotGroups: { ...(t.originalSlotGroups ?? {}) },
+      slotLocations: { ...(t.slotLocations ?? {}) },
+      originalSlotLocations: { ...(t.originalSlotLocations ?? {}) },
+    };
+  }
+
+  function recordAdminChange(
+    label: string,
+    before: TeacherRecord,
+    after: TeacherRecord
+  ) {
+    setUndoStack((prev) => [
+      ...prev.slice(-39),
+      {
+        label,
+        before: cloneTeacherSnapshot(before),
+        after: cloneTeacherSnapshot(after),
+      },
+    ]);
+    setRedoStack([]);
+  }
+
+  async function handleUndo() {
+    if (applyingHistory || undoStack.length === 0) return;
+    const entry = undoStack[undoStack.length - 1];
+    setApplyingHistory(true);
+    try {
+      await saveTeacher(cloneTeacherSnapshot(entry.before), { source: 'admin' });
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((prev) => [...prev.slice(-39), entry]);
+      showToast(`Desfeito: ${entry.label}`);
+    } finally {
+      setApplyingHistory(false);
+    }
+  }
+
+  async function handleRedo() {
+    if (applyingHistory || redoStack.length === 0) return;
+    const entry = redoStack[redoStack.length - 1];
+    setApplyingHistory(true);
+    try {
+      await saveTeacher(cloneTeacherSnapshot(entry.after), { source: 'admin' });
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((prev) => [...prev.slice(-39), entry]);
+      showToast(`Refeito: ${entry.label}`);
+    } finally {
+      setApplyingHistory(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!isAuthenticated || manageTeacherId) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void handleRedo();
+        } else {
+          void handleUndo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        void handleRedo();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  // Controles internos do modal da célula (mover/adicionar professor)
+  const [cellMoveTeacherId, setCellMoveTeacherId] = useState<string | null>(null);
+  const [cellMoveTarget, setCellMoveTarget] = useState<string>('');
+  const [cellAddTeacherId, setCellAddTeacherId] = useState<string>('');
+  const [cellAddLocation, setCellAddLocation] = useState<string>('');
+  const [cellAddNewRoomOpen, setCellAddNewRoomOpen] = useState<boolean>(false);
+  const [cellAddNewRoomName, setCellAddNewRoomName] = useState<string>('');
+
+  // Importação em lote de planilhas Excel (grupo de arquivos ou pasta inteira)
+  const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [excelPreview, setExcelPreview] = useState<{
+    batches: Array<{ fileName: string; parsed: ParsedExcelResult }>;
+    merged: MultiExcelParseResult;
+  } | null>(null);
+  const [excelImportMode, setExcelImportMode] = useState<'merge' | 'replace_imported'>(
+    'merge'
+  );
+  const [readingExcelFiles, setReadingExcelFiles] = useState(false);
+  const [excelDropActive, setExcelDropActive] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
+
+  // Configurações / feedback
+  const [newPassword, setNewPassword] = useState('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const excelFolderInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function handleCreateLocationTag(tagName: string) {
+    const clean = tagName.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    await addCustomLocationTag(clean);
+    showToast(`Local "${clean}" adicionado e disponível para uso!`);
+  }
+
+  async function handleRemoveLocationTag(tagName: string) {
+    const clean = tagName.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    const affectedCount = teachers.filter((t) =>
+      (t.locations ?? []).some((l) => l.trim().toLowerCase() === low)
+    ).length;
+
+    if (
+      affectedCount > 0 &&
+      !window.confirm(
+        `O local "${clean}" está vinculado a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja excluir este local do catálogo e desvincular desses professores?`
+      )
+    ) {
+      return;
+    }
+
+    await removeLocationTag(clean, teachers);
+    if (locationFilter.toLowerCase() === low) {
+      setLocationFilter('all');
+    }
+    showToast(`Local "${clean}" excluído do catálogo.`);
+  }
+
+  async function handleRestoreDefaultLocationTags() {
+    await restoreDefaultLocationTags();
+    showToast('Locais padrão restaurados no catálogo.');
+  }
+
+  async function handleCreateGroupSigla(sigla: string) {
+    const clean = sigla.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    await addGroupSigla(clean);
+    showToast(`Sigla de grupo "${clean}" inserida e selecionada para uso!`);
+  }
+
+  async function handleRemoveGroupSigla(sigla: string) {
+    await removeGroupSigla(sigla);
+    showToast(`Sigla "${sigla}" removida da lista.`);
+  }
+
+  async function handleToggleEnabledSigla(sigla: string) {
+    const key = sigla.trim().toLowerCase();
+    const isCurrentlyEnabled = activeGroupSiglas.some(
+      (s) => s.toLowerCase() === key
+    );
+    const next = isCurrentlyEnabled
+      ? activeGroupSiglas.filter((s) => s.toLowerCase() !== key)
+      : [...activeGroupSiglas, sigla];
+    await setEnabledGroupSiglas(next);
+  }
+
+  async function handleSelectAllEnabledSiglas() {
+    await setEnabledGroupSiglas(allAvailableGroupSiglas);
+  }
+
+  async function handleClearEnabledSiglas() {
+    await setEnabledGroupSiglas([]);
+  }
+
+  async function handleSetCellTeacherGroupSigla(
+    teacher: TeacherRecord,
+    sigla: string
+  ) {
+    if (!selectedCellData) return;
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await setTeacherSlotGroup(
+      teacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id,
+      sigla
+    );
+    recordAdminChange(
+      sigla.trim()
+        ? `Sigla "${sigla.trim()}" em ${teacher.name}`
+        : `Remover sigla de ${teacher.name}`,
+      before,
+      updated
+    );
+    showToast(
+      sigla.trim()
+        ? `Grupo "${sigla.trim()}" vinculado a ${teacher.name} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+        : `Sigla removida de ${teacher.name} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+    );
+  }
+
+  async function handleSetCellTeacherLocation(
+    teacher: TeacherRecord,
+    locationName: string
+  ) {
+    if (!selectedCellData) return;
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await setTeacherSlotLocation(
+      teacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id,
+      locationName
+    );
+    const clean = locationName.trim().replace(/\s+/g, ' ');
+    recordAdminChange(
+      clean
+        ? `Sala "${clean}" para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+        : `Voltar sala padrão para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+      before,
+      updated
+    );
+    showToast(
+      clean
+        ? `${teacher.name} alocado(a) em "${clean}" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+        : `${teacher.name} voltou para o local padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+    );
+  }
+
+  async function handleSetSpecificSlotLocation(
+    teacher: TeacherRecord,
+    segment: SegmentKey,
+    day: DayKey,
+    slotId: string,
+    locationName: string
+  ) {
+    const slotLabel =
+      SEGMENTS[segment].slots.find((s) => s.id === slotId)?.label ?? slotId;
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await setTeacherSlotLocation(
+      teacher,
+      segment,
+      day,
+      slotId,
+      locationName
+    );
+    const clean = locationName.trim().replace(/\s+/g, ' ');
+    recordAdminChange(
+      clean
+        ? `Sala "${clean}" para ${teacher.name} (${getDayShort(day)} ${slotLabel})`
+        : `Voltar sala padrão para ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+      before,
+      updated
+    );
+    showToast(
+      clean
+        ? `${teacher.name} alocado(a) em "${clean}" (${getDayShort(day)} ${slotLabel}).`
+        : `${teacher.name} voltou para o local padrão (${getDayShort(day)} ${slotLabel}).`
+    );
+  }
+
+  async function handleAddTeacherSlotWithLocation(
+    teacher: TeacherRecord,
+    segment: SegmentKey,
+    day: DayKey,
+    slotId: string,
+    locationName: string
+  ) {
+    const slotLabel =
+      SEGMENTS[segment].slots.find((s) => s.id === slotId)?.label ?? slotId;
+    const before = cloneTeacherSnapshot(teacher);
+    let updated = await addTeacherSlot(teacher, segment, day, slotId);
+    const clean =
+      locationName === '__default__'
+        ? ''
+        : locationName.trim().replace(/\s+/g, ' ');
+    if (clean) {
+      updated = await setTeacherSlotLocation(
+        updated,
+        segment,
+        day,
+        slotId,
+        clean
+      );
+    }
+    recordAdminChange(
+      clean
+        ? `Alocar ${teacher.name} em "${clean}" (${getDayShort(day)} ${slotLabel})`
+        : `Alocar ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+      before,
+      updated
+    );
+    showToast(
+      clean
+        ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} na sala "${clean}".`
+        : `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel}.`
+    );
+  }
+
+  async function handleChangeTeacherLocations(
+    teacher: TeacherRecord,
+    nextTags: string[]
+  ) {
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await updateTeacherLocations(teacher, nextTags);
+    recordAdminChange(`Locais de aula de ${teacher.name}`, before, updated);
+  }
+
+  async function handleChangeTeacherGroups(
+    teacher: TeacherRecord,
+    nextGroups: string[]
+  ) {
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await updateTeacherGroups(teacher, nextGroups);
+    recordAdminChange(`Grupos de ${teacher.name}`, before, updated);
+    showToast(
+      updated.groups && updated.groups.length > 0
+        ? `Grupo(s) de ${teacher.name}: ${updated.groups.join(', ')}.`
+        : `Grupos removidos de ${teacher.name}.`
+    );
+  }
+
+  const manageTeacher = useMemo(
+    () => teachers.find((t) => t.id === manageTeacherId) ?? null,
+    [teachers, manageTeacherId]
+  );
+
+  const draggedTeacher = useMemo(
+    () => (matrixDrag ? teachers.find((t) => t.id === matrixDrag.teacherId) ?? null : null),
+    [teachers, matrixDrag]
+  );
+
+  const selectedCellData = useMemo(() => {
+    if (!selectedCellRef) return null;
+    const seg = SEGMENTS[selectedCellRef.segment];
+    const slot = seg.slots.find((s) => s.id === selectedCellRef.slotId);
+    if (!slot) return null;
+
+    const availableTeachers = teachers.filter(
+      (t) =>
+        t.segments.includes(selectedCellRef.segment) &&
+        (t.availability[selectedCellRef.segment]?.[selectedCellRef.day] ?? []).includes(
+          selectedCellRef.slotId
+        )
+    );
+
+    return {
+      segment: selectedCellRef.segment,
+      day: selectedCellRef.day,
+      slot,
+      availableTeachers,
+    };
+  }, [selectedCellRef, teachers]);
+
+  const allRoomConflicts = useMemo(
+    () => detectRoomConflicts(teachers),
+    [teachers]
+  );
+
+  const teacherOverlapsMap = useMemo(() => {
+    const map = new Map<string, OverlapConflict[]>();
+    for (const t of teachers) {
+      map.set(t.id, detectOverlaps(t.availability, t.segments));
+    }
+    return map;
+  }, [teachers]);
+
+  const stats = useMemo(() => {
+    let infantil = 0;
+    let fund1 = 0;
+    let fund2 = 0;
+    let withOverlaps = 0;
+    let teacherOverlapPairs = 0;
+    let totalSlotsAll = 0;
+
+    for (const t of teachers) {
+      if (t.segments.includes('infantil')) infantil++;
+      if (t.segments.includes('fund1')) fund1++;
+      if (t.segments.includes('fund2')) fund2++;
+      const tOv = teacherOverlapsMap.get(t.id) ?? [];
+      if (tOv.length > 0) {
+        withOverlaps++;
+        teacherOverlapPairs += tOv.length;
+      }
+      totalSlotsAll += countTotalSlots(t.availability, t.segments);
+    }
+
+    return {
+      total: teachers.length,
+      infantil,
+      fund1,
+      fund2,
+      withOverlaps,
+      teacherOverlapPairs,
+      roomConflictsCount: allRoomConflicts.length,
+      totalSlotsAll,
+    };
+  }, [teachers, teacherOverlapsMap, allRoomConflicts.length]);
+
+  const filteredTeachers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teachers.filter((t) => {
+      if (segmentFilter !== 'all' && !t.segments.includes(segmentFilter)) {
+        return false;
+      }
+      const allLocs = getAllTeacherLocations(t);
+      if (locationFilter !== 'all') {
+        const locs = allLocs.map((l) => l.toLowerCase());
+        if (locationFilter === '__none__') {
+          if ((t.locations ?? []).length > 0 && locs.length > 0) return false;
+        } else if (!locs.includes(locationFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.subjects.toLowerCase().includes(q) ||
+        t.notes.toLowerCase().includes(q) ||
+        allLocs.some((l) => l.toLowerCase().includes(q)) ||
+        (t.groups ?? []).some((g) => g.toLowerCase().includes(q))
+      );
+    });
+  }, [teachers, searchQuery, segmentFilter, locationFilter]);
+
+  const matrixTeachers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teachers.filter((t) => {
+      if (!t.segments.includes(matrixSegment)) return false;
+      const allLocs = getAllTeacherLocations(t);
+      if (locationFilter !== 'all') {
+        const locs = allLocs.map((l) => l.toLowerCase());
+        if (locationFilter === '__none__') {
+          if ((t.locations ?? []).length > 0 && locs.length > 0) return false;
+        } else if (!locs.includes(locationFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.subjects.toLowerCase().includes(q) ||
+        allLocs.some((l) => l.toLowerCase().includes(q)) ||
+        (t.groups ?? []).some((g) => g.toLowerCase().includes(q))
+      );
+    });
+  }, [teachers, matrixSegment, searchQuery, locationFilter]);
+
+  function handleUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (passwordInput === getAdminPassword()) {
+      onLogin();
+      setLoginError(null);
+      setPasswordInput('');
+    } else {
+      setLoginError('Senha incorreta. Tente novamente.');
+    }
+  }
+
+  function handleLock() {
+    onLogout();
+  }
+
+  async function handleDelete(teacher: TeacherRecord) {
+    const confirmed = window.confirm(
+      `Deseja realmente excluir o cadastro de "${teacher.name}"? Esta ação não pode ser desfeita.`
+    );
+    if (!confirmed) return;
+    await deleteTeacher(teacher.id);
+    if (manageTeacherId === teacher.id) setManageTeacherId(null);
+    showToast(`Cadastro de ${teacher.name} excluído.`);
+  }
+
+  async function handleResetTeacher(teacher: TeacherRecord) {
+    const confirmed = window.confirm(
+      `Restaurar a disponibilidade de "${teacher.name}" para a versão original enviada pelo professor?`
+    );
+    if (!confirmed) return;
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await resetTeacherToOriginal(teacher);
+    recordAdminChange(`Resetar grade de ${teacher.name}`, before, updated);
+    showToast(`Grade de ${teacher.name} restaurada para a versão do professor!`);
+  }
+
+  async function handleMatrixDrop(toDay: DayKey, toSlotId: string) {
+    if (!matrixDrag || !draggedTeacher) {
+      setMatrixDrag(null);
+      setMatrixDragOverKey(null);
+      return;
+    }
+
+    const { segment, fromDay, fromSlotId } = matrixDrag;
+    setMatrixDrag(null);
+    setMatrixDragOverKey(null);
+
+    if (fromDay === toDay && fromSlotId === toSlotId) return;
+
+    const origAv = getOriginalAvailability(draggedTeacher);
+    const isOffered = (origAv[segment]?.[toDay] ?? []).includes(toSlotId);
+
+    if (restrictDragToOriginal && !isOffered) {
+      showToast(
+        `${draggedTeacher.name} não ofereceu esse horário originalmente. Desmarque a trava acima da grade se desejar mover livremente.`
+      );
+      return;
+    }
+
+    const toSlot = SEGMENTS[segment].slots.find((s) => s.id === toSlotId);
+    const fromSlot = SEGMENTS[segment].slots.find((s) => s.id === fromSlotId);
+
+    const before = cloneTeacherSnapshot(draggedTeacher);
+    const updated = await moveTeacherSlot(
+      draggedTeacher,
+      segment,
+      fromDay,
+      fromSlotId,
+      toDay,
+      toSlotId
+    );
+    recordAdminChange(
+      `Mover ${draggedTeacher.name} (${getDayShort(fromDay)} ${fromSlot?.label ?? ''} → ${getDayShort(toDay)} ${toSlot?.label ?? ''})`,
+      before,
+      updated
+    );
+    showToast(
+      `Horário de ${draggedTeacher.name} movido de ${getDayShort(fromDay)} ${fromSlot?.label ?? ''} para ${getDayShort(toDay)} ${toSlot?.label ?? ''}.`
+    );
+  }
+
+  async function handleMoveTeacherSlotFromView(
+    teacher: TeacherRecord,
+    fromSegment: SegmentKey,
+    fromDay: DayKey,
+    fromSlotId: string,
+    toSegment: SegmentKey,
+    toDay: DayKey,
+    toSlotId: string
+  ) {
+    if (
+      fromSegment === toSegment &&
+      fromDay === toDay &&
+      fromSlotId === toSlotId
+    ) {
+      return;
+    }
+
+    const origAv = getOriginalAvailability(teacher);
+    const isOffered = (origAv[toSegment]?.[toDay] ?? []).includes(toSlotId);
+
+    if (restrictDragToOriginal && !isOffered) {
+      showToast(
+        `${teacher.name} não ofereceu esse horário originalmente. Desmarque "Restringir arrastar à oferta" para mover livremente.`
+      );
+      return;
+    }
+
+    const fromSlot = SEGMENTS[fromSegment].slots.find((s) => s.id === fromSlotId);
+    const toSlot = SEGMENTS[toSegment].slots.find((s) => s.id === toSlotId);
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await moveTeacherSlot(
+      teacher,
+      fromSegment,
+      fromDay,
+      fromSlotId,
+      toDay,
+      toSlotId,
+      toSegment
+    );
+
+    const segTransition =
+      fromSegment === toSegment
+        ? ''
+        : ` (${SEGMENTS[fromSegment].shortName} → ${SEGMENTS[toSegment].shortName})`;
+
+    recordAdminChange(
+      `Mover ${teacher.name} (${getDayShort(fromDay)} ${fromSlot?.label ?? ''} → ${getDayShort(toDay)} ${toSlot?.label ?? ''}${segTransition})`,
+      before,
+      updated
+    );
+    showToast(
+      `Horário de ${teacher.name} movido de ${getDayShort(fromDay)} ${fromSlot?.label ?? ''} para ${getDayShort(toDay)} ${toSlot?.label ?? ''}${segTransition}.`
+    );
+  }
+
+  async function handleCellRemoveTeacher(teacher: TeacherRecord) {
+    if (!selectedCellData) return;
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await removeTeacherSlot(
+      teacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id
+    );
+    recordAdminChange(
+      `Remover ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+      before,
+      updated
+    );
+    showToast(
+      `${teacher.name} removido(a) da grade em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} (mantido na oferta original).`
+    );
+  }
+
+  async function handleCellPermanentDeleteTeacher(teacher: TeacherRecord) {
+    if (!selectedCellData) return;
+    const confirmed = window.confirm(
+      `Excluir DEFINITIVAMENTE o horário ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} (${SEGMENTS[selectedCellData.segment].shortName}) de "${teacher.name}"?\n\nEste horário será apagado da grade e da disponibilidade original enviada pelo professor (não voltará ao resetar).`
+    );
+    if (!confirmed) return;
+
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await permanentlyDeleteTeacherSlot(
+      teacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id
+    );
+    recordAdminChange(
+      `Excluir definitivamente ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+      before,
+      updated
+    );
+    if (cellMoveTeacherId === teacher.id) {
+      setCellMoveTeacherId(null);
+      setCellMoveTarget('');
+    }
+    showToast(
+      `Horário ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} excluído definitivamente de ${teacher.name}.`
+    );
+  }
+
+  async function handleCellMoveConfirm(teacher: TeacherRecord) {
+    if (!selectedCellData || !cellMoveTarget) return;
+    const [toDay, toSlotId] = cellMoveTarget.split('|') as [DayKey, string];
+    if (!toDay || !toSlotId) return;
+
+    const toSlot = SEGMENTS[selectedCellData.segment].slots.find(
+      (s) => s.id === toSlotId
+    );
+
+    const before = cloneTeacherSnapshot(teacher);
+    const updated = await moveTeacherSlot(
+      teacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id,
+      toDay,
+      toSlotId
+    );
+    recordAdminChange(
+      `Mover ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} → ${getDayShort(toDay)} ${toSlot?.label ?? ''})`,
+      before,
+      updated
+    );
+    setCellMoveTeacherId(null);
+    setCellMoveTarget('');
+    showToast(
+      `Horário de ${teacher.name} movido para ${getDayShort(toDay)} ${toSlot?.label ?? ''}.`
+    );
+  }
+
+  async function handleCellAddTeacher() {
+    if (!selectedCellData || !cellAddTeacherId) return;
+    const targetTeacher = teachers.find((t) => t.id === cellAddTeacherId);
+    if (!targetTeacher) return;
+
+    const before = cloneTeacherSnapshot(targetTeacher);
+    let updated = await addTeacherSlot(
+      targetTeacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id
+    );
+    const chosenRoom = cellAddLocation.trim().replace(/\s+/g, ' ');
+    if (chosenRoom) {
+      updated = await setTeacherSlotLocation(
+        updated,
+        selectedCellData.segment,
+        selectedCellData.day,
+        selectedCellData.slot.id,
+        chosenRoom
+      );
+    }
+    recordAdminChange(
+      chosenRoom
+        ? `Adicionar ${targetTeacher.name} em "${chosenRoom}" (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+        : `Adicionar ${targetTeacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+      before,
+      updated
+    );
+    setCellAddTeacherId('');
+    setCellAddLocation(selectedCellRef?.preferredLocation ?? '');
+    showToast(
+      chosenRoom
+        ? `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} na sala "${chosenRoom}".`
+        : `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+    );
+  }
+
+  async function handleLoadDemo() {
+    await seedDemoTeachers();
+    showToast('3 professores de demonstração carregados com sucesso!');
+  }
+
+  async function handleImportJson(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const list: TeacherRecord[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.teachers)
+          ? parsed.teachers
+          : [];
+      if (list.length === 0) {
+        showToast('Arquivo JSON sem registros válidos de professores.');
+        return;
+      }
+      const imported = await importTeachersBatch(list);
+      showToast(`${imported} cadastro(s) importado(s) com sucesso!`);
+    } catch {
+      showToast('Erro ao ler o arquivo JSON. Verifique o formato.');
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function processExcelFiles(rawFiles: File[]) {
+    if (rawFiles.length === 0) return;
+
+    const { valid, ignoredCount } = filterSpreadsheetFiles(rawFiles);
+    if (valid.length === 0) {
+      showToast(
+        'Nenhuma planilha válida (.xlsx, .xls ou .csv) foi encontrada na seleção.'
+      );
+      return;
+    }
+
+    setExcelModalOpen(true);
+    setReadingExcelFiles(true);
+    try {
+      const { batches: newBatches } = await parseMultipleExcelFiles(valid);
+      setExcelPreview((prev) => {
+        const existing = prev?.batches ?? [];
+        const newNames = new Set(newBatches.map((b) => b.fileName));
+        const allBatches = [
+          ...existing.filter((b) => !newNames.has(b.fileName)),
+          ...newBatches,
+        ];
+        return {
+          batches: allBatches,
+          merged: mergeParsedExcelBatches(allBatches),
+        };
+      });
+      if (!excelPreview) {
+        setExcelImportMode('merge');
+      }
+      if (ignoredCount > 0) {
+        showToast(
+          `${valid.length} ${valid.length === 1 ? 'planilha carregada' : 'planilhas carregadas'} (${ignoredCount} ${ignoredCount === 1 ? 'arquivo não-planilha ignorado' : 'arquivos não-planilha ignorados'}).`
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showToast(
+        'Não foi possível ler as planilhas. Verifique se são arquivos .xlsx, .xls ou .csv válidos.'
+      );
+    } finally {
+      setReadingExcelFiles(false);
+    }
+  }
+
+  async function handleSelectExcelFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const selectedFiles = Array.from(e.target.files ?? []);
+    try {
+      await processExcelFiles(selectedFiles);
+    } finally {
+      e.target.value = '';
+    }
+  }
+
+  async function handleExcelDrop(e: React.DragEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    setExcelDropActive(false);
+    if (importingExcel || readingExcelFiles) return;
+    const files = await extractFilesFromDataTransfer(e.dataTransfer);
+    await processExcelFiles(files);
+  }
+
+  function handleRemovePreviewFile(index: number) {
+    setExcelPreview((prev) => {
+      if (!prev) return null;
+      const nextBatches = prev.batches.filter((_, i) => i !== index);
+      if (nextBatches.length === 0) return null;
+      return {
+        batches: nextBatches,
+        merged: mergeParsedExcelBatches(nextBatches),
+      };
+    });
+  }
+
+  function handleClearPreviewQueue() {
+    setExcelPreview(null);
+  }
+
+  function handleCloseExcelModal() {
+    if (importingExcel || readingExcelFiles) return;
+    setExcelModalOpen(false);
+    setExcelPreview(null);
+    setExcelDropActive(false);
+  }
+
+  async function handleConfirmExcelImport() {
+    if (!excelPreview || excelPreview.merged.teachers.length === 0) return;
+    setImportingExcel(true);
+    try {
+      const toSave = mergeImportedIntoExisting(
+        excelPreview.merged.teachers,
+        teachers,
+        excelImportMode
+      );
+      for (const item of toSave) {
+        await saveTeacher(item, { source: 'teacher' });
+      }
+      const totalTeachers = toSave.length;
+      const totalFiles = excelPreview.batches.length;
+      setExcelPreview(null);
+      setExcelModalOpen(false);
+      showToast(
+        `${totalFiles} ${totalFiles === 1 ? 'planilha importada' : 'planilhas importadas'} com sucesso! ${totalTeachers} ${totalTeachers === 1 ? 'professor importado' : 'professores importados'}.`
+      );
+    } catch (err) {
+      console.error(err);
+      showToast('Erro ao salvar os dados importados das planilhas.');
+    } finally {
+      setImportingExcel(false);
+    }
+  }
+
+  function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newPassword.trim().length < 4) {
+      showToast('A nova senha deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    setCustomAdminPassword(newPassword.trim());
+    setNewPassword('');
+    showToast('Senha da coordenação atualizada neste navegador!');
+  }
+
+  function showToast(msg: string) {
+    setStatusMessage(msg);
+    setTimeout(() => {
+      setStatusMessage((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  }
+
+  // Tela de login da Coordenação
+  if (!isAuthenticated) {
+    return (
+      <div className="mx-auto max-w-md py-8 sm:py-14">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h1 className="mt-4 text-center text-xl font-bold text-slate-900">
+            Login da Coordenação
+          </h1>
+          <p className="mt-1 text-center text-sm text-slate-500">
+            Área restrita para visualizar a grade consolidada, gerenciar professores e
+            exportar planilhas.
+          </p>
+
+          <form onSubmit={handleUnlock} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="admin-password"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Senha de acesso
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  id="admin-password"
+                  type="password"
+                  autoFocus
+                  value={passwordInput}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    setLoginError(null);
+                  }}
+                  placeholder="Digite a senha da coordenação"
+                  className="w-full rounded-xl border border-slate-300 pl-9 pr-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+            </div>
+
+            {loginError && (
+              <p className="text-xs font-medium text-rose-600">{loginError}</p>
+            )}
+
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 transition cursor-pointer shadow-xs"
+            >
+              Entrar na Coordenação
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const currentMatrixSegment = SEGMENTS[matrixSegment];
+
+  const historyControls = (
+    <div className="inline-flex items-center rounded-xl border border-slate-300 bg-white p-0.5 shadow-2xs shrink-0">
+      <button
+        type="button"
+        onClick={handleUndo}
+        disabled={undoStack.length === 0 || applyingHistory}
+        title={
+          undoStack.length > 0
+            ? `Voltar: ${undoStack[undoStack.length - 1].label} (Ctrl+Z)`
+            : 'Voltar última mudança (Ctrl+Z)'
+        }
+        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+      >
+        <Undo2 className="h-3.5 w-3.5" />
+        <span>Voltar</span>
+        {undoStack.length > 0 && (
+          <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700 leading-none">
+            {undoStack.length}
+          </span>
+        )}
+      </button>
+      <span className="h-4 w-px bg-slate-200" />
+      <button
+        type="button"
+        onClick={handleRedo}
+        disabled={redoStack.length === 0 || applyingHistory}
+        title={
+          redoStack.length > 0
+            ? `Refazer: ${redoStack[redoStack.length - 1].label} (Ctrl+Y)`
+            : 'Refazer mudança desfeita (Ctrl+Y)'
+        }
+        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+          redoStack.length > 0
+            ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+            : 'text-slate-700 hover:bg-slate-100'
+        }`}
+      >
+        <Redo2 className="h-3.5 w-3.5" />
+        <span>Refazer</span>
+        {redoStack.length > 0 && (
+          <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+            {redoStack.length}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Cabeçalho do Painel */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-indigo-600" />
+            Painel da Coordenação
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500">
+            Acompanhe as disponibilidades em tempo real e monte a grade da escola.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={excelInputRef}
+            type="file"
+            multiple
+            accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+            onChange={handleSelectExcelFile}
+            className="hidden"
+          />
+          <input
+            ref={excelFolderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            onChange={handleSelectExcelFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => setExcelModalOpen(true)}
+            title="Importe um grupo de planilhas (.xlsx, .xls, .csv) ou uma pasta inteira de uma vez"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition cursor-pointer shadow-xs"
+          >
+            <Upload className="h-4 w-4" />
+            Importar Planilhas
+          </button>
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              disabled={teachers.length === 0}
+              aria-expanded={exportMenuOpen}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer shadow-xs"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span>Exportar Excel (.xlsx)</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${
+                  exportMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {exportMenuOpen && (
+              <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl z-40 space-y-1">
+                <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Escolha o formato da planilha Excel
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportExcelByGrid(teachers);
+                    setExportMenuOpen(false);
+                    showToast('Excel por Grade (todos os segmentos) exportado!');
+                  }}
+                  className="w-full flex items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-emerald-50 transition cursor-pointer"
+                >
+                  <CalendarDays className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Por Grade (Consolidada)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Uma aba por segmento (Infantil, Fund. I, Fund. II)
+                    </div>
+                  </div>
+                </button>
+
+                {activeTab === 'consolidated' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportExcelByGrid(teachers, { segmentKey: matrixSegment });
+                      setExportMenuOpen(false);
+                      showToast(
+                        `Excel apenas da grade ${currentMatrixSegment.shortName} exportado!`
+                      );
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg pl-9 pr-3 py-1.5 text-left text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 transition cursor-pointer"
+                  >
+                    ↳ Apenas grade atual ({currentMatrixSegment.shortName})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportExcelByTeacher(teachers);
+                    setExportMenuOpen(false);
+                    showToast('Excel por Professor (1 aba por professor) exportado!');
+                  }}
+                  className="w-full flex items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-emerald-50 transition cursor-pointer"
+                >
+                  <User className="h-4 w-4 text-indigo-600 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Por Professor
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Uma aba por professor com sua grade semanal
+                    </div>
+                  </div>
+                </button>
+
+                {activeTab === 'by_teacher' && selectedViewTeacherId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = teachers.find((x) => x.id === selectedViewTeacherId);
+                      exportExcelByTeacher(teachers, {
+                        teacherId: selectedViewTeacherId,
+                      });
+                      setExportMenuOpen(false);
+                      showToast(
+                        `Excel de ${t?.name ?? 'professor selecionado'} exportado!`
+                      );
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg pl-9 pr-3 py-1.5 text-left text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+                  >
+                    ↳ Apenas professor selecionado
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportExcelByLocation(teachers, allAvailableLocationTags);
+                    setExportMenuOpen(false);
+                    showToast('Excel por Local de Aula exportado!');
+                  }}
+                  className="w-full flex items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-emerald-50 transition cursor-pointer"
+                >
+                  <MapPin className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Por Local de Aula
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Uma aba por sala/espaço com professores e conflitos
+                    </div>
+                  </div>
+                </button>
+
+                {locationFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportExcelByLocation(teachers, allAvailableLocationTags, {
+                        locationTag: locationFilter,
+                      });
+                      setExportMenuOpen(false);
+                      showToast(`Excel do local "${locationFilter}" exportado!`);
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg pl-9 pr-3 py-1.5 text-left text-[11px] font-semibold text-amber-800 hover:bg-amber-50 transition cursor-pointer"
+                  >
+                    ↳ Apenas local filtrado ({locationFilter === '__none__' ? 'Sem local' : locationFilter})
+                  </button>
+                )}
+
+                <div className="border-t border-slate-100 my-1" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportToExcel(teachers);
+                    setExportMenuOpen(false);
+                    showToast('Excel completo (Resumo + Grades + Base) exportado!');
+                  }}
+                  className="w-full flex items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-slate-600 mt-0.5 shrink-0" />
+                  <div>
+                    <div className="text-xs font-bold text-slate-800">
+                      Relatório Completo (Tudo em 1)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Resumo + Grades + Base Detalhada
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => exportToCsv(teachers)}
+            disabled={teachers.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleLock}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Deslogar
+          </button>
+        </div>
+      </div>
+
+      {/* Notificação */}
+      {statusMessage && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 flex flex-wrap items-center justify-between gap-2 no-print">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            {statusMessage}
+          </span>
+          <div className="flex items-center gap-2">
+            {undoStack.length > 0 && !statusMessage.startsWith('Desfeito:') && (
+              <button
+                type="button"
+                disabled={applyingHistory}
+                onClick={handleUndo}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                Voltar
+              </button>
+            )}
+            {redoStack.length > 0 && statusMessage.startsWith('Desfeito:') && (
+              <button
+                type="button"
+                disabled={applyingHistory}
+                onClick={handleRedo}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                Refazer
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Cards de resumo */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 no-print">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+          <div className="text-xs font-medium text-slate-500">Professores</div>
+          <div className="mt-1 text-2xl font-bold text-slate-900">{stats.total}</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {stats.totalSlotsAll} horários ofertados
+          </div>
+        </div>
+        <div className="rounded-2xl border border-rose-200/80 bg-rose-50/40 p-4">
+          <div className="text-xs font-semibold text-rose-700">Infantil</div>
+          <div className="mt-1 text-2xl font-bold text-rose-900">{stats.infantil}</div>
+          <div className="text-[11px] text-rose-700/70 mt-0.5">professores</div>
+        </div>
+        <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-4">
+          <div className="text-xs font-semibold text-emerald-700">Fundamental I</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-900">{stats.fund1}</div>
+          <div className="text-[11px] text-emerald-700/70 mt-0.5">professores</div>
+        </div>
+        <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-4">
+          <div className="text-xs font-semibold text-indigo-700">Fundamental II</div>
+          <div className="mt-1 text-2xl font-bold text-indigo-900">{stats.fund2}</div>
+          <div className="text-[11px] text-indigo-700/70 mt-0.5">professores</div>
+        </div>
+        <div
+          className={`rounded-2xl border p-4 col-span-2 lg:col-span-1 ${
+            stats.roomConflictsCount > 0
+              ? 'border-rose-200/90 bg-rose-50/60'
+              : 'border-amber-200/80 bg-amber-50/50'
+          }`}
+        >
+          <div
+            className={`text-xs font-semibold flex items-center gap-1 ${
+              stats.roomConflictsCount > 0 ? 'text-rose-800' : 'text-amber-800'
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            Conflitos & Sobreposições
+          </div>
+          <div className="mt-1 flex items-baseline gap-2.5">
+            <span
+              className="text-2xl font-bold text-amber-900"
+              title="Sobreposições de professor no mesmo horário"
+            >
+              {stats.teacherOverlapPairs}
+            </span>
+            <span className="text-xs font-semibold text-slate-400">/</span>
+            <span
+              className="text-2xl font-bold text-rose-700"
+              title="Conflitos de mesma sala por professores diferentes"
+            >
+              {stats.roomConflictsCount}
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-600 mt-0.5 leading-tight">
+            <span className="font-semibold text-amber-800">prof. mesmo horário</span>
+            {' • '}
+            <span className="font-semibold text-rose-700">mesma sala</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Faixa de alerta rápida quando houver sobreposição de professor ou conflito de sala */}
+      {teachers.length > 0 &&
+        (stats.teacherOverlapPairs > 0 || stats.roomConflictsCount > 0) && (
+          <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 no-print">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {stats.teacherOverlapPairs > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstOverlapTeacher = teachers.find(
+                      (t) => (teacherOverlapsMap.get(t.id)?.length ?? 0) > 0
+                    );
+                    if (firstOverlapTeacher) {
+                      setSelectedViewTeacherId(firstOverlapTeacher.id);
+                    }
+                    setActiveTab('by_teacher');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 font-semibold text-amber-950 hover:bg-amber-100 transition cursor-pointer"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>{stats.teacherOverlapPairs}</strong>{' '}
+                    {stats.teacherOverlapPairs === 1
+                      ? 'sobreposição de professor no mesmo horário'
+                      : 'sobreposições de professor no mesmo horário'}
+                  </span>
+                </button>
+              )}
+
+              {stats.roomConflictsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('by_location')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5 font-semibold text-rose-950 hover:bg-rose-100 transition cursor-pointer"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                  <span>
+                    <strong>{stats.roomConflictsCount}</strong>{' '}
+                    {stats.roomConflictsCount === 1
+                      ? 'conflito de mesma sala por professores diferentes'
+                      : 'conflitos de mesma sala por professores diferentes'}
+                  </span>
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Células em <strong className="text-rose-700">vermelho</strong> = conflito de sala •{' '}
+              <strong className="text-amber-700">âmbar</strong> = mesmo professor no horário
+            </span>
+          </div>
+        )}
+
+      {/* Estado vazio com opção de importar Excel ou carregar exemplos */}
+      {teachers.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
+          <Users className="mx-auto h-10 w-10 text-slate-300" />
+          <h2 className="mt-3 text-base font-bold text-slate-800">
+            Nenhuma disponibilidade cadastrada ainda
+          </h2>
+          <p className="mt-1 text-sm text-slate-500 max-w-lg mx-auto">
+            Assim que os professores preencherem o formulário no Portal do Professor, as
+            grades aparecerão automaticamente aqui. Você também pode importar uma planilha
+            Excel pronta ou carregar exemplos para testar:
+          </p>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setExcelModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition cursor-pointer"
+            >
+              <Upload className="h-4 w-4" />
+              Importar Grupo de Planilhas
+            </button>
+            <button
+              type="button"
+              onClick={() => excelFolderInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+            >
+              <FolderUp className="h-4 w-4" />
+              Importar Pasta Inteira
+            </button>
+            <button
+              type="button"
+              onClick={downloadExcelTemplate}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+              Baixar modelo de planilha
+            </button>
+            <button
+              type="button"
+              onClick={handleLoadDemo}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+            >
+              <Sparkles className="h-4 w-4 text-indigo-600" />
+              Carregar 3 exemplos
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Navegação interna do Painel */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 no-print">
+        <button
+          type="button"
+          onClick={() => setActiveTab('consolidated')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'consolidated'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <CalendarDays className="h-4 w-4" />
+          Grade Consolidada
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('by_teacher')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'by_teacher'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <User className="h-4 w-4" />
+          Por Professor
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('by_location')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'by_location'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <MapPin className="h-4 w-4" />
+          Por Local
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('teachers')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'teachers'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="h-4 w-4" />
+          Professores ({teachers.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('exports')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'exports'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Settings className="h-4 w-4" />
+          Exportação, Nuvem & Senha
+        </button>
+
+        {/* Controles rápidos das grades: Exibir Professor/Matéria + Siglas de Grupos */}
+        {(activeTab === 'consolidated' ||
+          activeTab === 'by_teacher' ||
+          activeTab === 'by_location') && (
+          <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+            <div
+              className="inline-flex items-center rounded-xl border border-slate-300 bg-white p-0.5 shadow-2xs"
+              title="Escolha se as células da grade exibem os nomes dos professores ou os nomes das matérias"
+            >
+              <span className="px-2 text-[11px] font-semibold text-slate-500 hidden sm:inline">
+                Nas células:
+              </span>
+              <button
+                type="button"
+                onClick={() => setCellLabelMode('teacher')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  cellLabelMode === 'teacher'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <User className="h-3.5 w-3.5" />
+                Professores
+              </button>
+              <button
+                type="button"
+                onClick={() => setCellLabelMode('subject')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  cellLabelMode === 'subject'
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Matérias
+              </button>
+            </div>
+
+            <div
+              className="inline-flex items-center rounded-xl border border-slate-300 bg-white p-0.5 shadow-2xs"
+              title="Escolha se a cor das células segue a cor padrão de cada matéria ou a cor do local"
+            >
+              <span className="px-2 text-[11px] font-semibold text-slate-500 hidden sm:inline">
+                Cores:
+              </span>
+              <button
+                type="button"
+                onClick={() => setCellColorMode('subject')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  cellColorMode === 'subject'
+                    ? 'bg-emerald-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Matérias
+              </button>
+              <button
+                type="button"
+                onClick={() => setCellColorMode('location')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  cellColorMode === 'location'
+                    ? 'bg-slate-900 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <MapPin className="h-3.5 w-3.5" />
+                Locais
+              </button>
+            </div>
+
+            <div ref={locMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setLocMenuOpen((prev) => !prev)}
+                aria-expanded={locMenuOpen}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold transition cursor-pointer shadow-2xs ${
+                  locMenuOpen
+                    ? 'border-indigo-700 bg-indigo-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <MapPin className="h-4 w-4" />
+                <span>Locais</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                    locMenuOpen
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {allAvailableLocationTags.length}
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${
+                    locMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {locMenuOpen && (
+                <div className="absolute left-0 lg:left-auto lg:right-0 mt-2 w-[340px] sm:w-[420px] max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl z-40 space-y-3">
+                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900">
+                        Gerenciar Locais de Aula
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Adicione novas salas/espaços ou exclua locais não utilizados ({allAvailableLocationTags.length} ativos).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLocMenuOpen(false)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {allAvailableLocationTags.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5 max-h-56 overflow-y-auto py-0.5">
+                      {allAvailableLocationTags.map((tag) => {
+                        const theme = getLocationColorTheme(
+                          tag,
+                          allAvailableLocationTags
+                        );
+                        const count = teachers.filter((t) =>
+                          (t.locations ?? []).some(
+                            (l) => l.trim().toLowerCase() === tag.toLowerCase()
+                          )
+                        ).length;
+                        return (
+                          <span
+                            key={tag}
+                            className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1 py-1 text-[11px] font-semibold ${theme.badge}`}
+                          >
+                            <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
+                            <span>{tag}</span>
+                            {count > 0 && (
+                              <span className="rounded-full bg-white/75 px-1.5 py-0.2 text-[10px] font-bold">
+                                {count}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              title={`Excluir local "${tag}"`}
+                              onClick={() => handleRemoveLocationTag(tag)}
+                              className="ml-0.5 rounded-full p-0.5 hover:bg-rose-200/70 hover:text-rose-900 transition cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400 py-2">
+                      Nenhum local ativo. Adicione um local abaixo ou restaure os padrões.
+                    </p>
+                  )}
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!newMenuLocation.trim()) return;
+                      await handleCreateLocationTag(newMenuLocation);
+                      setNewMenuLocation('');
+                    }}
+                    className="flex items-center gap-1.5 border-t border-slate-100 pt-3"
+                  >
+                    <input
+                      type="text"
+                      value={newMenuLocation}
+                      onChange={(e) => setNewMenuLocation(e.target.value)}
+                      placeholder="Novo local (ex.: Sala 5, Lab. Robótica)..."
+                      className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newMenuLocation.trim()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Adicionar
+                    </button>
+                  </form>
+
+                  {DEFAULT_LOCATION_TAGS.some(
+                    (defTag) =>
+                      !allAvailableLocationTags.some(
+                        (t) => t.toLowerCase() === defTag.toLowerCase()
+                      )
+                  ) && (
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        onClick={handleRestoreDefaultLocationTags}
+                        className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                      >
+                        Restaurar locais padrão
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div ref={siglaMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setSiglaMenuOpen((prev) => !prev)}
+                aria-expanded={siglaMenuOpen}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-semibold transition cursor-pointer shadow-2xs ${
+                  siglaMenuOpen
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Tag className="h-4 w-4" />
+                <span>Siglas de Grupos</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
+                    siglaMenuOpen
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {activeGroupSiglas.length}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${
+                  siglaMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {siglaMenuOpen && (
+              <div className="absolute left-0 lg:left-auto lg:right-0 mt-2 w-[340px] sm:w-[400px] max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl z-40 space-y-3">
+                <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Escolher Siglas de Grupos
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Marque as siglas que serão usadas nas grades ({activeGroupSiglas.length}{' '}
+                      de {allAvailableGroupSiglas.length} selecionadas).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSiglaMenuOpen(false)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-600">
+                    Clique para marcar/desmarcar:
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSelectAllEnabledSiglas}
+                      className="font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                    >
+                      Selecionar todas
+                    </button>
+                    <span className="text-slate-300">•</span>
+                    <button
+                      type="button"
+                      onClick={handleClearEnabledSiglas}
+                      className="font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+
+                {allAvailableGroupSiglas.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 max-h-52 overflow-y-auto py-0.5">
+                    {allAvailableGroupSiglas.map((sigla) => {
+                      const isEnabled = activeGroupSiglas.some(
+                        (s) => s.toLowerCase() === sigla.toLowerCase()
+                      );
+                      return (
+                        <div
+                          key={sigla}
+                          className={`inline-flex items-center rounded-lg border text-xs font-bold transition ${
+                            isEnabled
+                              ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
+                              : 'border-slate-200 bg-slate-50 text-slate-500 hover:border-slate-300 hover:text-slate-700'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleToggleEnabledSigla(sigla)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"
+                            title={
+                              isEnabled
+                                ? `Desmarcar "${sigla}" das siglas em uso`
+                                : `Usar sigla "${sigla}" na grade`
+                            }
+                          >
+                            <span
+                              className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                                isEnabled
+                                  ? 'border-white/40 bg-white text-slate-900'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {isEnabled && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                            </span>
+                            <span>{sigla}</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`Excluir sigla "${sigla}" da lista`}
+                            onClick={() => handleRemoveGroupSigla(sigla)}
+                            className={`pr-1.5 pl-0.5 py-1 rounded-r-lg cursor-pointer ${
+                              isEnabled
+                                ? 'text-white/60 hover:text-white'
+                                : 'text-slate-400 hover:text-rose-600'
+                            }`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400 py-2">
+                    Nenhuma sigla cadastrada ainda. Insira uma nova abaixo.
+                  </p>
+                )}
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!newPageSigla.trim()) return;
+                    await handleCreateGroupSigla(newPageSigla);
+                    setNewPageSigla('');
+                  }}
+                  className="flex items-center gap-1.5 border-t border-slate-100 pt-3"
+                >
+                  <input
+                    type="text"
+                    value={newPageSigla}
+                    onChange={(e) => setNewPageSigla(e.target.value)}
+                    placeholder="Nova sigla (ex.: G3, 5ºB)..."
+                    className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newPageSigla.trim()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Inserir
+                  </button>
+                </form>
+              </div>
+            )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ABA 1: GRADE CONSOLIDADA */}
+      {activeTab === 'consolidated' && (
+        <div className="space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
+            {/* Seletor de segmento */}
+            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+              {SEGMENT_LIST.map((seg) => {
+                const active = matrixSegment === seg.key;
+                return (
+                  <button
+                    key={seg.key}
+                    type="button"
+                    onClick={() => setMatrixSegment(seg.key)}
+                    className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition cursor-pointer ${
+                      active
+                        ? `${seg.accentBg} text-white shadow-2xs`
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {seg.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Busca e filtro por local na matriz */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+              <div className="relative flex-1 sm:w-56">
+                <MapPin className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <select
+                  value={locationFilter}
+                  onChange={(e) => setLocationFilter(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                >
+                  <option value="all">Todos os locais</option>
+                  <option value="__none__">Sem local definido</option>
+                  {allAvailableLocationTags.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="relative flex-1 sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filtrar professor, disciplina ou local..."
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs sm:text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div
+            data-image-capture
+            className="rounded-2xl border border-slate-200 bg-white shadow-sm print-card"
+          >
+            <div
+              className={`sticky top-16 z-20 rounded-t-2xl px-5 py-3.5 border-b ${currentMatrixSegment.accentBorder} ${currentMatrixSegment.accentSoft} flex flex-wrap items-center justify-between gap-2 print-sticky-reset`}
+            >
+              <div>
+                <h2 className={`text-sm font-bold ${currentMatrixSegment.accentText}`}>
+                  Disponibilidade Consolidada — {currentMatrixSegment.name}
+                </h2>
+                <p className="text-xs text-slate-600 no-print">
+                  <strong>Arraste um professor</strong> para movimentá-lo entre horários, ou{' '}
+                  <strong>clique na célula</strong> para adicionar, mover, excluir ou resetar.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <GridImageActions
+                  title={`Grade Consolidada — ${currentMatrixSegment.name}`}
+                  fileBaseName={`grade-consolidada-${currentMatrixSegment.shortName}`}
+                  printLabel="Imprimir Grade"
+                />
+                <div className="no-print">{historyControls}</div>
+                <label className="no-print inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={showFreeSpaces}
+                    onChange={(e) => setShowFreeSpaces(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>Indicar espaços livres</span>
+                </label>
+                <label className="no-print inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={restrictDragToOriginal}
+                    onChange={(e) => setRestrictDragToOriginal(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Restringir arrastar à oferta</span>
+                </label>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${currentMatrixSegment.badgeClasses}`}
+                >
+                  {matrixTeachers.length}{' '}
+                  {matrixTeachers.length === 1 ? 'professor exibido' : 'professores exibidos'}
+                </span>
+              </div>
+            </div>
+
+            {draggedTeacher && matrixDrag && (
+              <div className="px-5 py-2 bg-emerald-600 text-white text-xs font-medium flex items-center justify-between gap-2 no-print">
+                <span className="flex items-center gap-2">
+                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0" />
+                  Movendo <strong>{draggedTeacher.name}</strong> — solte em um horário
+                  destacado em verde (disponibilidade oferecida pelo professor)
+                  {!restrictDragToOriginal && ' ou em qualquer outro horário permitido'}.
+                </span>
+              </div>
+            )}
+
+            {/* Legenda de cores por matéria ou por local de aula */}
+            {cellColorMode === 'subject' ? (
+              <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 mr-1">
+                  <BookOpen className="h-3 w-3 text-emerald-600" />
+                  Cores por matéria:
+                </span>
+                {SUBJECT_COLOR_LEGEND.map((item) => (
+                  <span
+                    key={item.label}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold print-chip ${item.theme.badge}`}
+                  >
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${item.theme.dot}`} />
+                    {item.label}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              (() => {
+                const usedLocs = Array.from(
+                  new Set(
+                    teachers
+                      .filter((t) => t.segments.includes(matrixSegment))
+                      .flatMap((t) => getAllTeacherLocations(t))
+                  )
+                );
+                const legendTags =
+                  usedLocs.length > 0 ? usedLocs : allAvailableLocationTags;
+                return (
+                  <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
+                      <MapPin className="h-3 w-3 text-indigo-500" />
+                      Cores por local (passe o mouse no professor):
+                    </span>
+                    {legendTags.map((tag) => {
+                      const theme = getLocationColorTheme(tag, allAvailableLocationTags);
+                      const isSelectedFilter =
+                        locationFilter.toLowerCase() === tag.toLowerCase();
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() =>
+                            setLocationFilter(isSelectedFilter ? 'all' : tag)
+                          }
+                          title={
+                            isSelectedFilter
+                              ? 'Clique para remover filtro de local'
+                              : `Clique para filtrar apenas "${tag}"`
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${theme.badge} ${
+                            isSelectedFilter ? 'ring-2 ring-slate-900/30 shadow-2xs' : 'opacity-90 hover:opacity-100'
+                          }`}
+                        >
+                          <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
+                          {tag}
+                        </button>
+                      );
+                    })}
+                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                      Sem local
+                    </span>
+                  </div>
+                );
+              })()
+            )}
+
+            <div className="overflow-x-auto rounded-b-2xl print-scroll-reset">
+              {groupSlotsByPeriod(currentMatrixSegment.slots).map(
+                (periodGroup, pIdx) => (
+                  <div
+                    key={periodGroup.key}
+                    data-shift-block
+                    data-shift-label={
+                      periodGroup.label
+                        ? `${currentMatrixSegment.shortName}-${periodGroup.key}`
+                        : currentMatrixSegment.shortName
+                    }
+                    className="print-shift-break"
+                  >
+                    <table className="w-full table-fixed border-collapse min-w-[720px] print-table">
+                      <thead
+                        className={
+                          pIdx === 0
+                            ? 'bg-slate-50 border-b border-slate-200'
+                            : 'bg-slate-50 border-b border-slate-200 hidden print-shift-thead'
+                        }
+                      >
+                        <tr>
+                          <th className="py-2.5 px-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 w-[92px] sm:w-[98px]">
+                            Horário
+                          </th>
+                          {DAYS.map((d) => (
+                            <th
+                              key={d.key}
+                              className="py-2.5 px-2 text-left text-xs font-bold uppercase tracking-wider text-slate-600"
+                            >
+                              {d.label}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {periodGroup.label && (
+                          <tr className="bg-slate-100/80 border-y border-slate-200/80">
+                            <td colSpan={DAYS.length + 1} className="py-1.5 px-2.5">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                                {periodGroup.key === 'manha' ? (
+                                  <>
+                                    <Sun className="h-3.5 w-3.5 text-amber-500" />
+                                    Turno da Manhã
+                                  </>
+                                ) : (
+                                  <>
+                                    <Sunset className="h-3.5 w-3.5 text-orange-500" />
+                                    Turno da Tarde
+                                    {matrixSegment === 'fund2' &&
+                                      ' (Dia de Dobra – só quarta)'}
+                                  </>
+                                )}
+                              </span>
+                            </td>
+                          </tr>
+                        )}
+                        {periodGroup.slots.map((slot) => (
+                          <tr
+                            key={slot.id}
+                            className={
+                              slot.note ? 'bg-indigo-50/20' : 'hover:bg-slate-50/50'
+                            }
+                          >
+                            <td className="py-2 px-2 align-top">
+                              <div className="text-xs font-bold text-slate-800 tabular-nums whitespace-nowrap">
+                                {slot.label}
+                              </div>
+                              {slot.note && (
+                                <span className="inline-block mt-0.5 rounded bg-indigo-100 px-1 py-0.5 text-[9px] leading-tight font-semibold text-indigo-700">
+                                  {slot.note}
+                                </span>
+                              )}
+                            </td>
+
+                          {DAYS.map((day) => {
+                            const allowed = isSlotAllowedOnDay(slot, day.key);
+                            if (!allowed) {
+                              return (
+                                <td
+                                  key={day.key}
+                                  className="py-2 px-1.5 align-top bg-slate-50/70"
+                                >
+                                  <div className="flex h-12 items-center justify-center rounded-xl border border-dashed border-slate-200 text-slate-400 text-[11px] gap-1">
+                                    <Lock className="h-3 w-3" />
+                                    <span>Só quarta</span>
+                                  </div>
+                                </td>
+                              );
+                            }
+
+                            const available = matrixTeachers.filter(
+                              (t) =>
+                                (t.availability[matrixSegment]?.[day.key] ?? []).includes(
+                                  slot.id
+                                ) &&
+                                (locationFilter === 'all' ||
+                                  teacherSlotMatchesLocation(
+                                    t,
+                                    locationFilter,
+                                    matrixSegment,
+                                    day.key,
+                                    slot.id
+                                  ))
+                            );
+
+                            const cellRoomConflicts =
+                              available.length > 0
+                                ? getCellRoomConflicts(
+                                    allRoomConflicts,
+                                    matrixSegment,
+                                    day.key,
+                                    slot.id
+                                  ).filter((rc) =>
+                                    available.some(
+                                      (t) =>
+                                        t.id === rc.teacherA.id ||
+                                        t.id === rc.teacherB.id
+                                    )
+                                  )
+                                : [];
+                            const hasCellRoomConflict = cellRoomConflicts.length > 0;
+                            const hasCellTeacherOverlap = available.some(
+                              (t) =>
+                                getCellOverlaps(
+                                  teacherOverlapsMap.get(t.id) ?? [],
+                                  matrixSegment,
+                                  day.key,
+                                  slot.id
+                                ).length > 0
+                            );
+                            const slotOccupancy = showFreeSpaces
+                              ? getSlotLocationOccupancy(
+                                  teachers,
+                                  allAvailableLocationTags,
+                                  day.key,
+                                  slot,
+                                  matrixSegment
+                                )
+                              : null;
+                            const isEmptySlotTrulyFree =
+                              Boolean(slotOccupancy) &&
+                              (slotOccupancy?.free.length ?? 0) > 0 &&
+                              available.length === 0 &&
+                              (slotOccupancy?.occupiedElsewhere.length ?? 0) === 0;
+
+                            const cellKey = `${matrixSegment}_${day.key}_${slot.id}`;
+                            const isDragSourceCell =
+                              matrixDrag?.segment === matrixSegment &&
+                              matrixDrag?.fromDay === day.key &&
+                              matrixDrag?.fromSlotId === slot.id;
+                            const isDraggedOfferedHere =
+                              draggedTeacher &&
+                              matrixDrag?.segment === matrixSegment &&
+                              (
+                                getOriginalAvailability(draggedTeacher)[matrixSegment]?.[
+                                  day.key
+                                ] ?? []
+                              ).includes(slot.id);
+                            const isValidDrop =
+                              Boolean(matrixDrag) &&
+                              matrixDrag?.segment === matrixSegment &&
+                              !isDragSourceCell &&
+                              (!restrictDragToOriginal || Boolean(isDraggedOfferedHere));
+                            const isDragOver = matrixDragOverKey === cellKey;
+
+                            return (
+                              <td key={day.key} className="py-1.5 px-1.5 align-top">
+                                <div
+                                  role="button"
+                                  tabIndex={0}
+                                  onClick={() => {
+                                    setCellMoveTeacherId(null);
+                                    setCellMoveTarget('');
+                                    setCellAddTeacherId('');
+                                    setCellAddLocation('');
+                                    setSelectedCellRef({
+                                      segment: matrixSegment,
+                                      day: day.key,
+                                      slotId: slot.id,
+                                    });
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setCellAddTeacherId('');
+                                      setCellAddLocation('');
+                                      setSelectedCellRef({
+                                        segment: matrixSegment,
+                                        day: day.key,
+                                        slotId: slot.id,
+                                      });
+                                    }
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (matrixDrag?.segment === matrixSegment) {
+                                      e.preventDefault();
+                                      setMatrixDragOverKey(cellKey);
+                                    }
+                                  }}
+                                  onDragLeave={() => {
+                                    if (matrixDragOverKey === cellKey) {
+                                      setMatrixDragOverKey(null);
+                                    }
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    handleMatrixDrop(day.key, slot.id);
+                                  }}
+                                  className={`w-full min-h-[52px] rounded-xl border p-1.5 text-left transition cursor-pointer ${
+                                    isDragOver && isValidDrop
+                                      ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm'
+                                      : isValidDrop && isDraggedOfferedHere
+                                        ? 'border-emerald-400 bg-emerald-50/70 ring-2 ring-emerald-300/80'
+                                        : hasCellRoomConflict
+                                          ? 'border-rose-400 bg-rose-50/80 ring-1 ring-rose-300 hover:border-rose-500'
+                                          : hasCellTeacherOverlap
+                                            ? 'border-amber-400 bg-amber-50/80 ring-1 ring-amber-300 hover:border-amber-500'
+                                            : available.length > 0
+                                              ? 'border-slate-200 bg-white hover:border-indigo-300 hover:shadow-xs'
+                                              : isEmptySlotTrulyFree
+                                                ? 'border-emerald-200 bg-emerald-50/55 hover:bg-emerald-50 hover:border-emerald-300'
+                                                : 'border-dashed border-slate-200 bg-slate-50/40 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  {available.length === 0 ? (
+                                    <span className="text-[11px] text-slate-400">
+                                      <span className="no-print">
+                                        {isValidDrop && isDraggedOfferedHere
+                                          ? 'Soltar aqui (oferta do prof.)'
+                                          : showFreeSpaces && slotOccupancy && slotOccupancy.free.length > 0
+                                            ? 'Horário vago neste seg.'
+                                            : 'Nenhum (+)'}
+                                      </span>
+                                      <span className="print-only text-slate-300">—</span>
+                                    </span>
+                                  ) : (
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center justify-between gap-1">
+                                        <span
+                                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${currentMatrixSegment.badgeClasses}`}
+                                        >
+                                          {available.length}{' '}
+                                          {available.length === 1 ? 'aula' : 'aulas'}
+                                        </span>
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          {hasCellRoomConflict && (
+                                            <span
+                                              className="inline-flex items-center gap-0.5 rounded-full bg-rose-200 px-1.5 py-0.5 text-[9px] font-bold text-rose-950"
+                                              title={cellRoomConflicts
+                                                .map(
+                                                  (rc) =>
+                                                    `${rc.location}: ${rc.teacherA.name} × ${rc.teacherB.name}`
+                                                )
+                                                .join(' | ')}
+                                            >
+                                              <AlertTriangle className="h-2.5 w-2.5" />
+                                              Sala
+                                            </span>
+                                          )}
+                                          {hasCellTeacherOverlap && (
+                                            <span
+                                              className="inline-flex items-center gap-0.5 rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-bold text-amber-950"
+                                              title="Professor com aulas sobrepostas neste mesmo horário"
+                                            >
+                                              <AlertTriangle className="h-2.5 w-2.5" />
+                                              Prof. 2x
+                                            </span>
+                                          )}
+                                          {isValidDrop && isDraggedOfferedHere && (
+                                            <span className="text-[9px] font-bold text-emerald-700">
+                                              Oferta
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1">
+                                        {available.map((t) => {
+                                          const origHas = (
+                                            getOriginalAvailability(t)[matrixSegment]?.[
+                                              day.key
+                                            ] ?? []
+                                          ).includes(slot.id);
+                                          const tLocs = getEffectiveSlotLocations(
+                                            t,
+                                            matrixSegment,
+                                            day.key,
+                                            slot.id
+                                          );
+                                          const explicitSlotLoc =
+                                            getExplicitSlotLocation(
+                                              t,
+                                              matrixSegment,
+                                              day.key,
+                                              slot.id
+                                            );
+                                          const primaryTheme =
+                                            tLocs.length > 0
+                                              ? getLocationColorTheme(
+                                                  tLocs[0],
+                                                  allAvailableLocationTags
+                                                )
+                                              : null;
+                                          const subjectTheme =
+                                            cellColorMode === 'subject'
+                                              ? getSubjectColorTheme(t.subjects)
+                                              : null;
+                                          const chipTheme = subjectTheme ?? primaryTheme;
+                                          const extraLocs = tLocs.slice(1);
+                                          const slotGroup = getSlotGroup(
+                                            t,
+                                            matrixSegment,
+                                            day.key,
+                                            slot.id
+                                          );
+                                          const tCellOverlaps = getCellOverlaps(
+                                            teacherOverlapsMap.get(t.id) ?? [],
+                                            matrixSegment,
+                                            day.key,
+                                            slot.id
+                                          );
+                                          const tCellRoomConflicts =
+                                            getTeacherRoomConflictsForCell(
+                                              allRoomConflicts,
+                                              t.id,
+                                              matrixSegment,
+                                              day.key,
+                                              slot.id
+                                            );
+                                          const displayLabel = getCellDisplayLabel(
+                                            t,
+                                            cellLabelMode
+                                          );
+                                          return (
+                                            <span
+                                              key={t.id}
+                                              draggable
+                                              onDragStart={(e) => {
+                                                e.stopPropagation();
+                                                hideTeacherLocationTip();
+                                                e.dataTransfer.effectAllowed = 'move';
+                                                setMatrixDrag({
+                                                  teacherId: t.id,
+                                                  segment: matrixSegment,
+                                                  fromDay: day.key,
+                                                  fromSlotId: slot.id,
+                                                });
+                                              }}
+                                              onDragEnd={() => {
+                                                setMatrixDrag(null);
+                                                setMatrixDragOverKey(null);
+                                              }}
+                                              onMouseEnter={(e) =>
+                                                showTeacherLocationTip(t, e, slotGroup, {
+                                                  segment: matrixSegment,
+                                                  day: day.key,
+                                                  slotId: slot.id,
+                                                })
+                                              }
+                                              onMouseLeave={hideTeacherLocationTip}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                hideTeacherLocationTip();
+                                                setCellMoveTeacherId(null);
+                                                setCellTagTeacherId(null);
+                                                setCellGroupTeacherId(null);
+                                                setCellSlotLocTeacherId(null);
+                                                setCellSiglaTeacherId(t.id);
+                                                setCellMoveTarget('');
+                                                setCellAddTeacherId('');
+                                                setCellAddLocation('');
+                                                setSelectedCellRef({
+                                                  segment: matrixSegment,
+                                                  day: day.key,
+                                                  slotId: slot.id,
+                                                });
+                                              }}
+                                              className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${
+                                                chipTheme
+                                                  ? `${chipTheme.badge} ${!origHas ? 'border-dashed' : ''}`
+                                                  : origHas
+                                                    ? 'border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200/70'
+                                                    : 'border-dashed border-sky-300 bg-sky-50 text-sky-900'
+                                              } ${
+                                                tCellRoomConflicts.length > 0
+                                                  ? 'ring-1 ring-rose-500'
+                                                  : tCellOverlaps.length > 0
+                                                    ? 'ring-1 ring-amber-500'
+                                                    : ''
+                                              }`}
+                                              title={`${t.name} (${t.subjects})${
+                                                slotGroup ? ` • Grupo: ${slotGroup}` : ''
+                                              } • ${explicitSlotLoc ? 'Sala deste horário' : 'Local'}: ${
+                                                tLocs.length > 0
+                                                  ? tLocs.join(' | ')
+                                                  : 'Sem local de aula definido'
+                                              }${
+                                                tCellRoomConflicts.length > 0
+                                                  ? ' • CONFLITO DE SALA'
+                                                  : ''
+                                              }${
+                                                tCellOverlaps.length > 0
+                                                  ? ' • SOBREPOSIÇÃO DO PROFESSOR'
+                                                  : ''
+                                              } (clique para gerenciar horário/sala/sigla)`}
+                                            >
+                                              <GripVertical className="h-2.5 w-2.5 opacity-45 shrink-0 no-print" />
+                                              {(primaryTheme || chipTheme) && (
+                                                <span
+                                                  className={`h-2 w-2 rounded-full shrink-0 ${
+                                                    subjectTheme && primaryTheme
+                                                      ? primaryTheme.dot
+                                                      : (chipTheme ?? primaryTheme)!.dot
+                                                  }`}
+                                                />
+                                              )}
+                                              <span className="truncate print-chip">
+                                                {displayLabel}
+                                              </span>
+                                              {slotGroup && (
+                                                <span className="rounded bg-slate-900 px-1 py-0.5 text-[9px] font-bold text-white leading-none shrink-0">
+                                                  {slotGroup}
+                                                </span>
+                                              )}
+                                              {explicitSlotLoc && (
+                                                <span className="rounded bg-white/85 border border-current/25 px-1 py-0.2 text-[8.5px] font-bold leading-none truncate max-w-[54px] shrink-0">
+                                                  {explicitSlotLoc}
+                                                </span>
+                                              )}
+                                              {extraLocs.map((extraLoc) => (
+                                                <span
+                                                  key={extraLoc}
+                                                  className={`h-2 w-2 rounded-full shrink-0 ${getLocationColorTheme(extraLoc, allAvailableLocationTags).dot}`}
+                                                />
+                                              ))}
+                                              {tCellRoomConflicts.length > 0 && (
+                                                <AlertTriangle className="h-3 w-3 text-rose-600 shrink-0" />
+                                              )}
+                                              {tCellOverlaps.length > 0 && (
+                                                <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                                              )}
+                                            </span>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+                                  {showFreeSpaces && slotOccupancy && (
+                                    <div className="mt-1.5 pt-1 border-t border-slate-200/70 space-y-0.5">
+                                      {slotOccupancy.free.length === 0 ? (
+                                        <span className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-800 print-chip">
+                                          Sem espaço livre
+                                        </span>
+                                      ) : (
+                                        <div
+                                          className="rounded-lg border border-emerald-200/80 bg-emerald-50/75 px-1.5 py-1 text-[9px] text-emerald-900"
+                                          title={`Espaços livres (${slotOccupancy.free.length}): ${slotOccupancy.free.join(', ')}${slotOccupancy.occupiedElsewhere.length > 0 ? ` | Ocupado em outro seg.: ${slotOccupancy.occupiedElsewhere.map((o) => `${o.location} (${o.occupants.map((occ) => `${occ.teacher.name.split(' ')[0]} ${SEGMENTS[occ.segment].shortName} ${occ.slot.label}`).join(', ')})`).join('; ')}` : ''}`}
+                                        >
+                                          <div className="flex flex-wrap items-center gap-1">
+                                            <span className="font-bold text-emerald-800">
+                                              Livres ({slotOccupancy.free.length}):
+                                            </span>
+                                            {slotOccupancy.free.slice(0, 2).map((loc) => (
+                                              <span
+                                                key={loc}
+                                                className="rounded bg-white/90 border border-emerald-200 px-1 py-0.2 text-[9px] font-semibold text-emerald-800 truncate max-w-[78px] print-chip"
+                                              >
+                                                {loc}
+                                              </span>
+                                            ))}
+                                            {slotOccupancy.free.length > 2 && (
+                                              <span className="font-bold text-emerald-700">
+                                                +{slotOccupancy.free.length - 2}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {slotOccupancy.occupiedElsewhere.length > 0 && (
+                                            <div className="text-[8.5px] font-medium text-amber-800 truncate mt-0.5">
+                                              Outro seg.:{' '}
+                                              {slotOccupancy.occupiedElsewhere
+                                                .slice(0, 2)
+                                                .map((o) => o.location)
+                                                .join(', ')}
+                                              {slotOccupancy.occupiedElsewhere.length > 2
+                                                ? ` +${slotOccupancy.occupiedElsewhere.length - 2}`
+                                                : ''}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA: HORÁRIOS APENAS DO PROFESSOR SELECIONADO */}
+      {activeTab === 'by_teacher' && (
+        <AdminByTeacherView
+          teachers={teachers}
+          selectedTeacherId={selectedViewTeacherId}
+          onSelectTeacherId={setSelectedViewTeacherId}
+          allAvailableLocationTags={allAvailableLocationTags}
+          activeGroupSiglas={activeGroupSiglas}
+          cellLabelMode={cellLabelMode}
+          cellColorMode={cellColorMode}
+          onChangeTeacherLocations={handleChangeTeacherLocations}
+          onCreateLocationTag={handleCreateLocationTag}
+          onDeleteLocationTag={handleRemoveLocationTag}
+          onSetTeacherSlotLocation={handleSetSpecificSlotLocation}
+          onAddTeacherSlotWithLocation={handleAddTeacherSlotWithLocation}
+          onChangeTeacherGroups={handleChangeTeacherGroups}
+          onCreateGroupSigla={handleCreateGroupSigla}
+          onOpenCellModal={(
+            segment,
+            day,
+            slotId,
+            preferredLocation,
+            preferredTeacherId
+          ) => {
+            setCellMoveTeacherId(null);
+            setCellTagTeacherId(null);
+            setCellGroupTeacherId(null);
+            setCellSiglaTeacherId(null);
+            setCellMoveTarget('');
+            setCellAddTeacherId(preferredTeacherId ?? '');
+            setCellAddLocation(preferredLocation ?? '');
+            setSelectedCellRef({ segment, day, slotId, preferredLocation });
+          }}
+          onOpenTeacherModal={(teacherId) => setManageTeacherId(teacherId)}
+          onResetTeacher={handleResetTeacher}
+          onHoverTeacher={showTeacherLocationTip}
+          onLeaveTeacher={hideTeacherLocationTip}
+          historyControls={historyControls}
+        />
+      )}
+
+      {/* ABA: HORÁRIOS POR LOCAL INSERINDO TODOS OS PROFESSORES */}
+      {activeTab === 'by_location' && (
+        <AdminByLocationView
+          teachers={teachers}
+          allAvailableLocationTags={allAvailableLocationTags}
+          cellLabelMode={cellLabelMode}
+          cellColorMode={cellColorMode}
+          restrictDragToOriginal={restrictDragToOriginal}
+          onChangeRestrictDragToOriginal={setRestrictDragToOriginal}
+          onMoveTeacherSlot={handleMoveTeacherSlotFromView}
+          onCreateLocationTag={handleCreateLocationTag}
+          onDeleteLocationTag={handleRemoveLocationTag}
+          onOpenCellModal={(segment, day, slotId, preferredLocation) => {
+            setCellMoveTeacherId(null);
+            setCellTagTeacherId(null);
+            setCellGroupTeacherId(null);
+            setCellSiglaTeacherId(null);
+            setCellMoveTarget('');
+            setCellAddTeacherId('');
+            setCellAddLocation(preferredLocation ?? '');
+            setSelectedCellRef({ segment, day, slotId, preferredLocation });
+          }}
+          onSelectTeacherView={(teacherId) => {
+            hideTeacherLocationTip();
+            setSelectedViewTeacherId(teacherId);
+            setActiveTab('by_teacher');
+          }}
+          onHoverTeacher={showTeacherLocationTip}
+          onLeaveTeacher={hideTeacherLocationTip}
+          historyControls={historyControls}
+        />
+      )}
+
+      {/* ABA: LISTA DE PROFESSORES */}
+      {activeTab === 'teachers' && (
+        <div className="space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row gap-2 flex-1">
+              <div className="relative flex-1 max-w-md">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar por nome, disciplina, local ou observação..."
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+              <div className="relative sm:w-56">
+                <MapPin className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <select
+                  value={locationFilter}
+                  onChange={(e) => setLocationFilter(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 h-full"
+                >
+                  <option value="all">Todos os locais</option>
+                  <option value="__none__">Sem local definido</option>
+                  {allAvailableLocationTags.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['all', 'infantil', 'fund1', 'fund2'] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setSegmentFilter(key)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                    segmentFilter === key
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {key === 'all' ? 'Todos' : SEGMENTS[key].shortName}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3">
+            {filteredTeachers.map((t) => {
+              const tOverlaps = teacherOverlapsMap.get(t.id) ?? [];
+              const tRoomConflicts = allRoomConflicts.filter(
+                (rc) => rc.teacherA.id === t.id || rc.teacherB.id === t.id
+              );
+              const tSlots = countTotalSlots(t.availability, t.segments);
+              const modifiedByAdmin = isTeacherModifiedByAdmin(t);
+              const isEditingTags = editingTagsTeacherId === t.id;
+              const isEditingGroups = editingGroupsTeacherId === t.id;
+              const tLocations = t.locations ?? [];
+              const tGroups = t.groups ?? [];
+              const primaryLocTheme =
+                tLocations.length > 0
+                  ? getLocationColorTheme(tLocations[0], allAvailableLocationTags)
+                  : null;
+
+              return (
+                <div
+                  key={t.id}
+                  className={`rounded-2xl border bg-white p-4 sm:p-5 shadow-2xs space-y-3 ${
+                    tRoomConflicts.length > 0
+                      ? 'border-rose-300'
+                      : tOverlaps.length > 0
+                        ? 'border-amber-300'
+                        : 'border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3
+                          onMouseEnter={(e) => showTeacherLocationTip(t, e)}
+                          onMouseLeave={hideTeacherLocationTip}
+                          className={`inline-flex items-center gap-1.5 text-sm sm:text-base font-bold rounded-lg border px-2.5 py-0.5 cursor-default ${
+                            primaryLocTheme
+                              ? primaryLocTheme.badge
+                              : 'border-transparent bg-transparent px-0 text-slate-900'
+                          }`}
+                        >
+                          {primaryLocTheme && (
+                            <span
+                              className={`h-2.5 w-2.5 rounded-full shrink-0 ${primaryLocTheme.dot}`}
+                            />
+                          )}
+                          <span>{t.name}</span>
+                        </h3>
+                        <span
+                          className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                            getSubjectColorTheme(t.subjects).badge
+                          }`}
+                        >
+                          {t.subjects}
+                        </span>
+                        {modifiedByAdmin && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            Ajustado pela coordenação
+                          </span>
+                        )}
+                        {tRoomConflicts.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+                            <AlertTriangle className="h-3 w-3" />
+                            {tRoomConflicts.length}{' '}
+                            {tRoomConflicts.length === 1
+                              ? 'conflito de sala'
+                              : 'conflitos de sala'}
+                          </span>
+                        )}
+                        {tOverlaps.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            <AlertTriangle className="h-3 w-3" />
+                            {tOverlaps.length}{' '}
+                            {tOverlaps.length === 1
+                              ? 'sobreposição de horário'
+                              : 'sobreposições de horário'}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Tags de Local de Aula e Grupos do professor */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tLocations.length > 0 ? (
+                          tLocations.map((loc) => (
+                            <span
+                              key={loc}
+                              className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1.5 py-0.5 text-[11px] font-semibold ${getLocationTagClasses(loc, allAvailableLocationTags)}`}
+                            >
+                              <MapPin className="h-3 w-3 shrink-0" />
+                              <span>{loc}</span>
+                              <button
+                                type="button"
+                                title={`Excluir local "${loc}" de ${t.name}`}
+                                onClick={() =>
+                                  handleChangeTeacherLocations(
+                                    t,
+                                    tLocations.filter(
+                                      (item) => item.toLowerCase() !== loc.toLowerCase()
+                                    )
+                                  )
+                                }
+                                className="ml-0.5 rounded-full p-0.5 hover:bg-black/15 transition cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                            <MapPin className="h-3 w-3" />
+                            Nenhum local de aula atribuído
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTagsTeacherId(isEditingTags ? null : t.id);
+                            if (!isEditingTags) setEditingGroupsTeacherId(null);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
+                            isEditingTags
+                              ? 'border-indigo-400 bg-indigo-100 text-indigo-900'
+                              : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                          }`}
+                        >
+                          <Plus className="h-3 w-3" />
+                          {isEditingTags ? 'Fechar locais' : 'Adicionar local'}
+                        </button>
+
+                        <span className="text-slate-300 hidden sm:inline">|</span>
+
+                        {tGroups.length > 0 ? (
+                          tGroups.map((grp) => (
+                            <span
+                              key={grp}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 pl-2 pr-1 py-0.5 text-[11px] font-bold text-white"
+                            >
+                              <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                              <span>{grp}</span>
+                              <button
+                                type="button"
+                                title={`Remover grupo "${grp}" de ${t.name}`}
+                                onClick={() =>
+                                  handleChangeTeacherGroups(
+                                    t,
+                                    tGroups.filter(
+                                      (item) => item.toLowerCase() !== grp.toLowerCase()
+                                    )
+                                  )
+                                }
+                                className="ml-0.5 rounded p-0.5 hover:bg-white/20 transition cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                            <Tag className="h-3 w-3" />
+                            Sem grupo
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingGroupsTeacherId(isEditingGroups ? null : t.id);
+                            if (!isEditingGroups) setEditingTagsTeacherId(null);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
+                            isEditingGroups
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <Plus className="h-3 w-3" />
+                          {isEditingGroups ? 'Fechar grupos' : 'Adicionar grupo'}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        {t.segments.map((s) => (
+                          <span
+                            key={s}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${SEGMENTS[s].badgeClasses}`}
+                          >
+                            {SEGMENTS[s].name}
+                          </span>
+                        ))}
+                        <span>• {tSlots} horários marcados</span>
+                        {t.contact && <span>• {t.contact}</span>}
+                        <span>
+                          • Atualizado em{' '}
+                          {new Date(t.updatedAt).toLocaleDateString('pt-BR')}
+                        </span>
+                      </div>
+
+                      {t.notes && (
+                        <p className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 border border-slate-100 mt-1">
+                          <FileText className="inline h-3.5 w-3.5 mr-1 text-slate-400" />
+                          {t.notes}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedViewTeacherId(t.id);
+                          setActiveTab('by_teacher');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                      >
+                        <User className="h-3.5 w-3.5" />
+                        Ver horários
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTagsTeacherId(isEditingTags ? null : t.id);
+                          if (!isEditingTags) setEditingGroupsTeacherId(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                          isEditingTags
+                            ? 'border-indigo-400 bg-indigo-50 text-indigo-800'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        {isEditingTags ? 'Fechar locais' : 'Local de aula'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingGroupsTeacherId(isEditingGroups ? null : t.id);
+                          if (!isEditingGroups) setEditingTagsTeacherId(null);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
+                          isEditingGroups
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Tag className="h-3.5 w-3.5" />
+                        {isEditingGroups ? 'Fechar grupos' : 'Grupo'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setManageTeacherId(t.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition cursor-pointer shadow-2xs"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        Movimentar / Gerenciar grade
+                      </button>
+                      {modifiedByAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetTeacher(t)}
+                          title="Restaura os horários exatamente para a versão enviada pelo professor"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Resetar original
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onEditTeacher(t)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Dados
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(t)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Seletor inline de tags de local de aula */}
+                  {isEditingTags && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2">
+                      <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                        <MapPin className="h-3.5 w-3.5 text-indigo-600" />
+                        Escolha o(s) local(is) de aula de {t.name} ou crie uma nova tag:
+                      </div>
+                      <LocationTagPicker
+                        selectedTags={tLocations}
+                        availableTags={allAvailableLocationTags}
+                        onChangeTags={(next) => handleChangeTeacherLocations(t, next)}
+                        onCreateTag={handleCreateLocationTag}
+                        onDeleteCatalogTag={handleRemoveLocationTag}
+                      />
+                    </div>
+                  )}
+
+                  {/* Seletor inline de grupos do professor */}
+                  {isEditingGroups && (
+                    <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 space-y-2">
+                      <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <Tag className="h-3.5 w-3.5 text-indigo-600" />
+                        Escolha o(s) grupo(s) de {t.name} (exibido automaticamente nas grades):
+                      </div>
+                      <TeacherGroupPicker
+                        selectedGroups={tGroups}
+                        availableSiglas={activeGroupSiglas}
+                        onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
+                        onCreateSigla={handleCreateGroupSigla}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {filteredTeachers.length === 0 && teachers.length > 0 && (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                Nenhum professor encontrado com os filtros selecionados.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ABA 3: EXPORTAÇÃO, BACKUP, NUVEM & SENHA */}
+      {activeTab === 'exports' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Exportações, Importação Excel e Backup */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-5">
+            <div className="space-y-3">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Upload className="h-5 w-5 text-indigo-600" />
+                Importar Grupo de Planilhas Excel
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Envie <strong>um grupo de planilhas (.xlsx, .xls ou .csv) ou uma pasta inteira de uma vez</strong>{' '}
+                com a grade de aulas dos professores. No{' '}
+                <strong>modelo padrão em grade</strong>, marque com <strong>X</strong> apenas
+                os horários em que o professor <strong>dá aula</strong> (também aceita lista
+                ou matriz consolidada).
+              </p>
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setExcelDropActive(true);
+                }}
+                onDragLeave={() => setExcelDropActive(false)}
+                onDrop={handleExcelDrop}
+                className={`rounded-xl border-2 border-dashed p-4 text-center transition ${
+                  excelDropActive
+                    ? 'border-indigo-500 bg-indigo-50/90'
+                    : 'border-slate-300 bg-slate-50/70 hover:border-indigo-300'
+                }`}
+              >
+                <Upload className="mx-auto h-6 w-6 text-indigo-500" />
+                <div className="mt-1.5 text-xs font-semibold text-slate-800">
+                  Arraste e solte aqui várias planilhas ou uma pasta inteira
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Formatos aceitos: .xlsx, .xls e .csv (arquivos temporários ~$ são ignorados)
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => excelInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 transition cursor-pointer shadow-xs"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Selecionar várias planilhas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => excelFolderInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+                  >
+                    <FolderUp className="h-3.5 w-3.5" />
+                    Selecionar pasta inteira
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadExcelTemplate}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    Baixar Modelo (.xlsx)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-100 pt-5 space-y-3">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
+                Exportação e Backup
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Gere relatórios completos para o Excel ou compartilhe os dados entre
+                computadores usando backup JSON.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => exportExcelByGrid(teachers)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <CalendarDays className="h-4 w-4" />
+                  Excel por Grade (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportExcelByTeacher(teachers)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <User className="h-4 w-4" />
+                  Excel por Professor (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportExcelByLocation(teachers, allAvailableLocationTags)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-3 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <MapPin className="h-4 w-4" />
+                  Excel por Local (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportToExcel(teachers)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Excel Completo (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportToCsv(teachers)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <Download className="h-4 w-4" />
+                  Baixar CSV (Excel BR)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportToJsonBackup(teachers)}
+                  disabled={teachers.length === 0}
+                  className="flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <Database className="h-4 w-4" />
+                  Exportar Backup JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="sm:col-span-2 flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <Upload className="h-4 w-4" />
+                  Importar Backup JSON
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportJson}
+                  className="hidden"
+                />
+              </div>
+
+              <div className="border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={handleLoadDemo}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Inserir 3 professores de demonstração
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Status Nuvem + Senha */}
+          <div className="space-y-5">
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-3">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                {isFirebaseConfigured ? (
+                  <Cloud className="h-5 w-5 text-emerald-600" />
+                ) : (
+                  <CloudOff className="h-5 w-5 text-amber-600" />
+                )}
+                Armazenamento:{' '}
+                {isFirebaseConfigured ? 'Firebase Firestore (Nuvem)' : 'Local (Navegador)'}
+              </h2>
+
+              {isFirebaseConfigured ? (
+                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                  Conectado ao Firebase Firestore! Todos os professores que acessarem o link
+                  publicado terão suas disponibilidades sincronizadas automaticamente em
+                  tempo real.
+                </p>
+              ) : (
+                <div className="text-xs text-slate-600 space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+                  <p>
+                    No momento os dados estão sendo salvos no{' '}
+                    <strong>navegador local</strong> (ideal para testes e uso interno).
+                  </p>
+                  <p>
+                    Para ativar a nuvem e compartilhar o link com todos os professores pela
+                    internet, copie o arquivo{' '}
+                    <code className="rounded bg-white px-1 py-0.5 font-mono text-indigo-700">
+                      .env.example
+                    </code>{' '}
+                    para{' '}
+                    <code className="rounded bg-white px-1 py-0.5 font-mono text-indigo-700">
+                      .env
+                    </code>{' '}
+                    e preencha as chaves do seu projeto Firebase.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleChangePassword}
+              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-3"
+            >
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-indigo-600" />
+                Alterar senha da coordenação
+              </h2>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Nova senha (mín. 4 caracteres)"
+                  className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition cursor-pointer"
+                >
+                  Salvar senha
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Para definir a senha padrão em produção para todos os dispositivos, configure{' '}
+                <code>VITE_ADMIN_PASSWORD</code> no arquivo <code>.env</code>.
+              </p>
+            </form>
+
+            {/* Gerenciar catálogo de Tags de Local de Aula */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs space-y-3">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Tag className="h-4 w-4 text-indigo-600" />
+                Tags de Local de Aula
+              </h2>
+              <p className="text-xs text-slate-500">
+                Locais pré-cadastrados da escola e tags personalizadas criadas pela
+                coordenação.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {allAvailableLocationTags.map((tag) => {
+                  const theme = getLocationColorTheme(tag, allAvailableLocationTags);
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1.5 rounded-full border pl-2.5 pr-1.5 py-1 text-[11px] font-semibold ${theme.badge}`}
+                    >
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
+                      {tag}
+                      <button
+                        type="button"
+                        title={`Excluir local "${tag}" do catálogo`}
+                        onClick={() => handleRemoveLocationTag(tag)}
+                        className="ml-0.5 rounded-full p-0.5 hover:bg-rose-200/70 hover:text-rose-900 cursor-pointer"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+              {DEFAULT_LOCATION_TAGS.some(
+                (defTag) =>
+                  !allAvailableLocationTags.some(
+                    (t) => t.toLowerCase() === defTag.toLowerCase()
+                  )
+              ) && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleRestoreDefaultLocationTags}
+                    className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                  >
+                    Restaurar locais padrão
+                  </button>
+                </div>
+              )}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newGlobalTag.trim()) return;
+                  await handleCreateLocationTag(newGlobalTag);
+                  setNewGlobalTag('');
+                }}
+                className="flex gap-2 pt-1"
+              >
+                <input
+                  type="text"
+                  value={newGlobalTag}
+                  onChange={(e) => setNewGlobalTag(e.target.value)}
+                  placeholder="Adicionar novo local (ex.: Laboratório, Sala 3)..."
+                  className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-xs focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+                <button
+                  type="submit"
+                  disabled={!newGlobalTag.trim()}
+                  className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Adicionar local
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: GERENCIAR CÉLULA DA GRADE CONSOLIDADA (MOVER / ADICIONAR / EXCLUIR / RESETAR) */}
+      {selectedCellData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
+          onClick={() => setSelectedCellRef(null)}
+        >
+          <div
+            className="w-full max-w-xl rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <span
+                  className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${SEGMENTS[selectedCellData.segment].badgeClasses}`}
+                >
+                  {SEGMENTS[selectedCellData.segment].name}
+                </span>
+                <h3 className="mt-1 text-base font-bold text-slate-900">
+                  {getDayLabel(selectedCellData.day)} • {selectedCellData.slot.label}
+                </h3>
+                {selectedCellData.slot.note && (
+                  <p className="text-xs text-indigo-700 font-medium">
+                    {selectedCellData.slot.note}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCellRef(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 flex-1">
+              {/* Alerta se 2+ professores diferentes compartilham a mesma sala neste horário (inclusive entre segmentos) */}
+              {(() => {
+                const cellRoomConflicts = getCellRoomConflicts(
+                  allRoomConflicts,
+                  selectedCellData.segment,
+                  selectedCellData.day,
+                  selectedCellData.slot.id
+                );
+                if (cellRoomConflicts.length === 0) return null;
+                return (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+                      Conflito de mesma sala por professores diferentes neste horário:
+                    </div>
+                    {cellRoomConflicts.map((rc, idx) => (
+                      <div key={`${rc.location}-${rc.teacherA.id}-${rc.teacherB.id}-${idx}`} className="pl-5 text-[11px]">
+                        <strong>{rc.location}:</strong> {rc.teacherA.name} (
+                        {SEGMENTS[rc.segmentA].shortName} {rc.slotA.label}) ×{' '}
+                        {rc.teacherB.name} ({SEGMENTS[rc.segmentB].shortName}{' '}
+                        {rc.slotB.label})
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {allAvailableLocationTags.length > 0 &&
+                (() => {
+                  const modalOccupancy = getSlotLocationOccupancy(
+                    teachers,
+                    allAvailableLocationTags,
+                    selectedCellData.day,
+                    selectedCellData.slot,
+                    selectedCellData.segment
+                  );
+                  return (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-emerald-950">
+                          Espaços livres neste horário ({modalOccupancy.free.length}/
+                          {allAvailableLocationTags.length})
+                        </span>
+                        <span className="text-[10px] text-emerald-800">
+                          Verificado em todos os segmentos sobrepostos
+                        </span>
+                      </div>
+                      {modalOccupancy.free.length === 0 ? (
+                        <div className="inline-flex items-center gap-1 rounded-lg bg-rose-100 border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-800">
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                          Nenhum espaço livre cadastrado neste horário
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {modalOccupancy.free.map((loc) => (
+                            <span
+                              key={loc}
+                              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                            >
+                              ✓ {loc}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {modalOccupancy.occupiedElsewhere.length > 0 && (
+                        <div className="pt-1 border-t border-emerald-200/70 space-y-1">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
+                            Ocupados em outros segmentos neste mesmo horário:
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {modalOccupancy.occupiedElsewhere.map((item) => (
+                              <span
+                                key={item.location}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] text-amber-900"
+                              >
+                                <strong>{item.location}:</strong>
+                                {item.occupants
+                                  .map(
+                                    (occ) =>
+                                      `${occ.teacher.name.split(' ')[0]} (${SEGMENTS[occ.segment].shortName} ${occ.slot.label})`
+                                  )
+                                  .join(', ')}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+              {selectedCellData.availableTeachers.length === 0 ? (
+                <p className="text-sm text-slate-500 text-center py-5">
+                  Nenhum professor alocado neste horário. Use o seletor abaixo para adicionar.
+                </p>
+              ) : (
+                selectedCellData.availableTeachers.map((t) => {
+                  const origAv = getOriginalAvailability(t);
+                  const offeredThisSlot = (
+                    origAv[selectedCellData.segment]?.[selectedCellData.day] ?? []
+                  ).includes(selectedCellData.slot.id);
+                  const modified = isTeacherModifiedByAdmin(t);
+                  const isMovingThis = cellMoveTeacherId === t.id;
+                  const isTaggingThis = cellTagTeacherId === t.id;
+                  const isEditingGroupThis = cellGroupTeacherId === t.id;
+                  const isEditingSiglaThis = cellSiglaTeacherId === t.id;
+                  const isEditingSlotLocThis = cellSlotLocTeacherId === t.id;
+                  const tLocations = t.locations ?? [];
+                  const effectiveSlotLocs = getEffectiveSlotLocations(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+                  const explicitSlotLoc = getExplicitSlotLocation(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+                  const tGroups = t.groups ?? [];
+                  const explicitSlotGroup =
+                    t.slotGroups?.[
+                      `${selectedCellData.segment}|${selectedCellData.day}|${selectedCellData.slot.id}`
+                    ]?.trim() ?? '';
+                  const slotGroup = getSlotGroup(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+
+                  const tOverlaps = getCellOverlaps(
+                    teacherOverlapsMap.get(t.id) ?? [],
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+                  const tRoomConflicts = getTeacherRoomConflictsForCell(
+                    allRoomConflicts,
+                    t.id,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+
+                  // Opções de destino para mover este professor dentro do segmento
+                  const segSlots = SEGMENTS[selectedCellData.segment].slots;
+                  const offeredDestinations: Array<{ value: string; label: string }> = [];
+                  const otherDestinations: Array<{ value: string; label: string }> = [];
+
+                  if (isMovingThis) {
+                    for (const d of DAYS) {
+                      for (const s of segSlots) {
+                        if (!isSlotAllowedOnDay(s, d.key)) continue;
+                        if (d.key === selectedCellData.day && s.id === selectedCellData.slot.id)
+                          continue;
+                        const alreadyHere = (
+                          t.availability[selectedCellData.segment]?.[d.key] ?? []
+                        ).includes(s.id);
+                        if (alreadyHere) continue;
+
+                        const entry = {
+                          value: `${d.key}|${s.id}`,
+                          label: `${d.label} • ${s.label}${s.note ? ` (${s.note})` : ''}`,
+                        };
+                        if (
+                          (origAv[selectedCellData.segment]?.[d.key] ?? []).includes(s.id)
+                        ) {
+                          offeredDestinations.push(entry);
+                        } else {
+                          otherDestinations.push(entry);
+                        }
+                      }
+                    }
+                  }
+
+                  const primaryLocTheme =
+                    effectiveSlotLocs.length > 0
+                      ? getLocationColorTheme(
+                          effectiveSlotLocs[0],
+                          allAvailableLocationTags
+                        )
+                      : null;
+
+                  return (
+                    <div
+                      key={t.id}
+                      className={`rounded-xl border p-3.5 space-y-2 ${
+                        tRoomConflicts.length > 0
+                          ? 'border-rose-300 bg-rose-50/20'
+                          : tOverlaps.length > 0
+                            ? 'border-amber-300 bg-amber-50/20'
+                            : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            onMouseEnter={(e) =>
+                              showTeacherLocationTip(t, e, slotGroup, {
+                                segment: selectedCellData.segment,
+                                day: selectedCellData.day,
+                                slotId: selectedCellData.slot.id,
+                              })
+                            }
+                            onMouseLeave={hideTeacherLocationTip}
+                            className={`inline-flex items-center gap-1.5 font-bold text-sm rounded-lg border px-2 py-0.5 cursor-default ${
+                              primaryLocTheme
+                                ? primaryLocTheme.badge
+                                : 'border-transparent bg-transparent px-0 text-slate-900'
+                            }`}
+                          >
+                            {primaryLocTheme && (
+                              <span
+                                className={`h-2 w-2 rounded-full shrink-0 ${primaryLocTheme.dot}`}
+                              />
+                            )}
+                            {t.name}
+                          </span>
+                          {slotGroup && (
+                            <span className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white">
+                              {slotGroup}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                              getSubjectColorTheme(t.subjects).badge
+                            }`}
+                          >
+                            {t.subjects}
+                          </span>
+                          {!offeredThisSlot && (
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
+                              Adicionado pela coord.
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            hideTeacherLocationTip();
+                            setSelectedCellRef(null);
+                            setManageTeacherId(t.id);
+                          }}
+                          className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                        >
+                          Abrir grade completa →
+                        </button>
+                      </div>
+
+                      {/* Tags de Local de Aula e Grupos do professor */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {tLocations.length > 0 ? (
+                          tLocations.map((loc) => (
+                            <span
+                              key={loc}
+                              className={`inline-flex items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-[10px] font-semibold ${getLocationTagClasses(loc, allAvailableLocationTags)}`}
+                            >
+                              <MapPin className="h-2.5 w-2.5 shrink-0" />
+                              <span>{loc}</span>
+                              <button
+                                type="button"
+                                title={`Excluir local "${loc}" de ${t.name}`}
+                                onClick={() =>
+                                  handleChangeTeacherLocations(
+                                    t,
+                                    tLocations.filter(
+                                      (item) => item.toLowerCase() !== loc.toLowerCase()
+                                    )
+                                  )
+                                }
+                                className="ml-0.5 rounded-full p-0.5 hover:bg-black/15 transition cursor-pointer"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Sem local de aula definido
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellTagTeacherId(isTaggingThis ? null : t.id);
+                            if (!isTaggingThis) {
+                              setCellMoveTeacherId(null);
+                              setCellGroupTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                            isTaggingThis
+                              ? 'border-indigo-400 bg-indigo-100 text-indigo-900'
+                              : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                          }`}
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                          {isTaggingThis ? 'Fechar' : 'Adicionar local'}
+                        </button>
+
+                        <span className="text-slate-300">|</span>
+
+                        {tGroups.length > 0 ? (
+                          tGroups.map((grp) => (
+                            <span
+                              key={grp}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 pl-2 pr-1 py-0.5 text-[10px] font-bold text-white"
+                            >
+                              <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                              <span>{grp}</span>
+                              <button
+                                type="button"
+                                title={`Remover grupo "${grp}" de ${t.name}`}
+                                onClick={() =>
+                                  handleChangeTeacherGroups(
+                                    t,
+                                    tGroups.filter(
+                                      (item) => item.toLowerCase() !== grp.toLowerCase()
+                                    )
+                                  )
+                                }
+                                className="ml-0.5 rounded p-0.5 hover:bg-white/20 transition cursor-pointer"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Sem grupo no prof.
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellGroupTeacherId(isEditingGroupThis ? null : t.id);
+                            if (!isEditingGroupThis) {
+                              setCellMoveTeacherId(null);
+                              setCellTagTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
+                            isEditingGroupThis
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                          {isEditingGroupThis ? 'Fechar' : 'Adicionar grupo'}
+                        </button>
+                      </div>
+
+                      {t.contact && (
+                        <div className="text-xs text-slate-500">Contato: {t.contact}</div>
+                      )}
+                      {t.notes && (
+                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2">
+                          {t.notes}
+                        </div>
+                      )}
+                      {tRoomConflicts.length > 0 && (
+                        <div className="text-[11px] font-medium text-rose-900 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 space-y-0.5">
+                          <div className="font-bold flex items-center gap-1.5">
+                            <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                            <span>Mesma sala ocupada por outro professor neste horário:</span>
+                          </div>
+                          {tRoomConflicts.map((rc, idx) => (
+                            <div key={`${rc.location}-${rc.otherTeacher.id}-${idx}`} className="pl-5">
+                              <strong>{rc.location}:</strong> {rc.otherTeacher.name} (
+                              {SEGMENTS[rc.otherSegment].shortName} {rc.otherSlot.label})
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {tOverlaps.length > 0 && (
+                        <div className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            Professor sobreposto no mesmo horário:{' '}
+                            {tOverlaps
+                              .map((c) => {
+                                const otherSeg =
+                                  c.segmentA === selectedCellData.segment &&
+                                  c.slotA.id === selectedCellData.slot.id
+                                    ? `${SEGMENTS[c.segmentB].shortName} ${c.slotB.label}`
+                                    : `${SEGMENTS[c.segmentA].shortName} ${c.slotA.label}`;
+                                return otherSeg;
+                              })
+                              .join(', ')}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Ações da coordenação na célula */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellGroupTeacherId(isEditingGroupThis ? null : t.id);
+                            if (!isEditingGroupThis) {
+                              setCellTagTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                              setCellMoveTeacherId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                            isEditingGroupThis || tGroups.length > 0
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Tag className="h-3 w-3" />
+                          {tGroups.length > 0
+                            ? `Grupo(s) prof.: ${tGroups.join(', ')}`
+                            : 'Grupo do professor'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellSiglaTeacherId(isEditingSiglaThis ? null : t.id);
+                            if (!isEditingSiglaThis) {
+                              setCellTagTeacherId(null);
+                              setCellGroupTeacherId(null);
+                              setCellSlotLocTeacherId(null);
+                              setCellMoveTeacherId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                            isEditingSiglaThis || explicitSlotGroup
+                              ? 'border-indigo-700 bg-indigo-700 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Tag className="h-3 w-3" />
+                          {explicitSlotGroup
+                            ? `Nesta aula: ${explicitSlotGroup}`
+                            : 'Sigla desta aula'}
+                        </button>
+                        <div
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                            explicitSlotLoc
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                          }`}
+                          title="Escolha a sala específica deste professor apenas para este horário"
+                        >
+                          <MapPin className="h-3 w-3 shrink-0" />
+                          <span>Sala:</span>
+                          <select
+                            aria-label={`Sala de ${t.name} neste horário`}
+                            value={explicitSlotLoc}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__new__') {
+                                setCellTagTeacherId(null);
+                                setCellGroupTeacherId(null);
+                                setCellSiglaTeacherId(null);
+                                setCellMoveTeacherId(null);
+                                setCellSlotLocTeacherId(t.id);
+                                return;
+                              }
+                              void handleSetCellTeacherLocation(t, val);
+                            }}
+                            className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer focus:outline-none ${
+                              explicitSlotLoc
+                                ? 'border-emerald-500 bg-white text-emerald-950'
+                                : 'border-emerald-200 bg-white text-slate-800'
+                            }`}
+                          >
+                            <option value="">
+                              Padrão (
+                              {tLocations.length > 0 ? tLocations.join(', ') : 'Sem local'}
+                              )
+                            </option>
+                            {allAvailableLocationTags.map((tag) => (
+                              <option key={tag} value={tag}>
+                                {tag}
+                              </option>
+                            ))}
+                            {explicitSlotLoc &&
+                              !allAvailableLocationTags.some(
+                                (tag) => tag.toLowerCase() === explicitSlotLoc.toLowerCase()
+                              ) && (
+                                <option value={explicitSlotLoc}>{explicitSlotLoc}</option>
+                              )}
+                            <option value="__new__">+ Criar outra sala...</option>
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellSlotLocTeacherId(isEditingSlotLocThis ? null : t.id);
+                            if (!isEditingSlotLocThis) {
+                              setCellTagTeacherId(null);
+                              setCellGroupTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                              setCellMoveTeacherId(null);
+                            }
+                          }}
+                          title="Mais opções de sala específica para este horário"
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                            isEditingSlotLocThis
+                              ? 'border-emerald-700 bg-emerald-700 text-white'
+                              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {isEditingSlotLocThis ? 'Fechar salas' : 'Opções'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCellTagTeacherId(isTaggingThis ? null : t.id);
+                            if (!isTaggingThis) {
+                              setCellMoveTeacherId(null);
+                              setCellGroupTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                              setCellSlotLocTeacherId(null);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                            isTaggingThis
+                              ? 'border-indigo-400 bg-indigo-100 text-indigo-900'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <MapPin className="h-3 w-3" />
+                          Local de aula
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isMovingThis) {
+                              setCellMoveTeacherId(null);
+                              setCellMoveTarget('');
+                            } else {
+                              setCellMoveTeacherId(t.id);
+                              setCellTagTeacherId(null);
+                              setCellGroupTeacherId(null);
+                              setCellSiglaTeacherId(null);
+                              setCellMoveTarget('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                          {isMovingThis ? 'Cancelar' : 'Mover horário'}
+                        </button>
+                        <button
+                          type="button"
+                          title="Remove apenas da grade atual (mantém na oferta original para poder resetar)"
+                          onClick={() => handleCellRemoveTeacher(t)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                          Remover da grade
+                        </button>
+                        <button
+                          type="button"
+                          title="Exclui definitivamente da grade e da disponibilidade original do professor (não volta ao resetar)"
+                          onClick={() => handleCellPermanentDeleteTeacher(t)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-600 hover:text-white transition cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Excluir definitivamente
+                        </button>
+                        {modified && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetTeacher(t)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Resetar original
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Painel inline de grupos atribuídos ao professor */}
+                      {isEditingGroupThis && (
+                        <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-slate-800">
+                            Grupo(s) padrão de {t.name} (aparece em todas as aulas dele na grade):
+                          </div>
+                          <TeacherGroupPicker
+                            selectedGroups={tGroups}
+                            availableSiglas={activeGroupSiglas}
+                            onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
+                            onCreateSigla={handleCreateGroupSigla}
+                            compact
+                          />
+                        </div>
+                      )}
+
+                      {/* Painel inline de sigla do grupo apenas desta aula */}
+                      {isEditingSiglaThis && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-slate-800">
+                            Sigla específica apenas para esta aula de {t.name}
+                            {tGroups.length > 0 && (
+                              <span className="font-normal text-slate-500">
+                                {' '}
+                                (padrão do professor: {tGroups.join(', ')})
+                              </span>
+                            )}
+                          </div>
+                          <GroupSiglaPicker
+                            selectedSigla={explicitSlotGroup}
+                            availableSiglas={activeGroupSiglas}
+                            onSelectSigla={(sigla) =>
+                              handleSetCellTeacherGroupSigla(t, sigla)
+                            }
+                            compact
+                          />
+                        </div>
+                      )}
+
+                      {/* Painel inline de sala/local específico apenas deste horário */}
+                      {isEditingSlotLocThis && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-emerald-950">
+                            Local/sala específica apenas para este horário de {t.name}
+                            {tLocations.length > 0 && (
+                              <span className="font-normal text-slate-600">
+                                {' '}
+                                (padrão do professor: {tLocations.join(', ')})
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSetCellTeacherLocation(t, '')}
+                              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                !explicitSlotLoc
+                                  ? 'border-slate-900 bg-slate-900 text-white'
+                                  : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                              }`}
+                            >
+                              Usar padrão do professor
+                            </button>
+                            {allAvailableLocationTags.map((tag) => {
+                              const active =
+                                explicitSlotLoc.toLowerCase() === tag.toLowerCase();
+                              const theme = getLocationColorTheme(
+                                tag,
+                                allAvailableLocationTags
+                              );
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => handleSetCellTeacherLocation(t, tag)}
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                    active
+                                      ? `${theme.badge} ring-2 ring-emerald-700/40 shadow-2xs`
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`}
+                                  />
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              if (!newCellSlotLocation.trim()) return;
+                              await handleSetCellTeacherLocation(
+                                t,
+                                newCellSlotLocation
+                              );
+                              setNewCellSlotLocation('');
+                            }}
+                            className="flex gap-1.5 max-w-sm pt-1"
+                          >
+                            <input
+                              type="text"
+                              value={newCellSlotLocation}
+                              onChange={(e) => setNewCellSlotLocation(e.target.value)}
+                              placeholder="Outro local para este horário..."
+                              className="flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs focus:border-emerald-500 focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!newCellSlotLocation.trim()}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Definir
+                            </button>
+                          </form>
+                        </div>
+                      )}
+
+                      {/* Painel inline de tags de local */}
+                      {isTaggingThis && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
+                          <div className="text-[11px] font-semibold text-indigo-950">
+                            Selecione ou crie uma nova tag de local para {t.name}:
+                          </div>
+                          <LocationTagPicker
+                            selectedTags={tLocations}
+                            availableTags={allAvailableLocationTags}
+                            onChangeTags={(next) => handleChangeTeacherLocations(t, next)}
+                            onCreateTag={handleCreateLocationTag}
+                            onDeleteCatalogTag={handleRemoveLocationTag}
+                            compact
+                          />
+                        </div>
+                      )}
+
+                      {/* Painel inline para escolher destino da movimentação */}
+                      {isMovingThis && (
+                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
+                          <label className="block text-[11px] font-semibold text-indigo-900">
+                            Mover para qual dia/horário?
+                          </label>
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <select
+                              value={cellMoveTarget}
+                              onChange={(e) => setCellMoveTarget(e.target.value)}
+                              className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                            >
+                              <option value="">Selecione o novo horário...</option>
+                              {offeredDestinations.length > 0 && (
+                                <optgroup label="✓ Dentro da disponibilidade oferecida pelo professor">
+                                  {offeredDestinations.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {otherDestinations.length > 0 && (
+                                <optgroup label="Outros horários da grade (fora da oferta original)">
+                                  {otherDestinations.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!cellMoveTarget}
+                              onClick={() => handleCellMoveConfirm(t)}
+                              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              Confirmar
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Rodapé do modal da célula: adicionar professor neste horário */}
+            {(() => {
+              const currentIds = new Set(
+                selectedCellData.availableTeachers.map((t) => t.id)
+              );
+              const candidates = teachers.filter((t) => !currentIds.has(t.id));
+              const offeredHere = candidates.filter((t) =>
+                (
+                  getOriginalAvailability(t)[selectedCellData.segment]?.[
+                    selectedCellData.day
+                  ] ?? []
+                ).includes(selectedCellData.slot.id)
+              );
+              const otherTeachers = candidates.filter(
+                (t) => !offeredHere.some((o) => o.id === t.id)
+              );
+
+              if (candidates.length === 0) return null;
+
+              return (
+                <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Adicionar professor neste horário
+                    </label>
+                    {(selectedCellRef?.preferredLocation || cellAddLocation) && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
+                        <MapPin className="h-3 w-3" />
+                        Sala selecionada:{' '}
+                        {cellAddLocation || selectedCellRef?.preferredLocation}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <select
+                      value={cellAddTeacherId}
+                      onChange={(e) => setCellAddTeacherId(e.target.value)}
+                      className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="">Escolha um professor...</option>
+                      {offeredHere.length > 0 && (
+                        <optgroup label="✓ Ofereceu este horário originalmente">
+                          {offeredHere.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.subjects})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherTeachers.length > 0 && (
+                        <optgroup label="Outros professores cadastrados">
+                          {otherTeachers.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.subjects})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <select
+                      aria-label="Sala ao adicionar professor"
+                      value={cellAddLocation}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === '__new__') {
+                          setCellAddNewRoomName('');
+                          setCellAddNewRoomOpen(true);
+                          return;
+                        }
+                        setCellAddNewRoomOpen(false);
+                        setCellAddLocation(val);
+                      }}
+                      className="sm:w-48 rounded-xl border border-emerald-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="">Sala padrão do professor</option>
+                      {allAvailableLocationTags.map((tag) => (
+                        <option key={tag} value={tag}>
+                          Na sala: {tag}
+                        </option>
+                      ))}
+                      {cellAddLocation &&
+                        !allAvailableLocationTags.some(
+                          (tag) => tag.toLowerCase() === cellAddLocation.toLowerCase()
+                        ) && (
+                          <option value={cellAddLocation}>
+                            Na sala: {cellAddLocation}
+                          </option>
+                        )}
+                      <option value="__new__">+ Nova sala...</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!cellAddTeacherId}
+                      onClick={handleCellAddTeacher}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Adicionar
+                    </button>
+                  </div>
+                  {cellAddNewRoomOpen && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const clean = cellAddNewRoomName.trim().replace(/\s+/g, ' ');
+                        if (!clean) return;
+                        await handleCreateLocationTag(clean);
+                        setCellAddLocation(clean);
+                        setCellAddNewRoomName('');
+                        setCellAddNewRoomOpen(false);
+                      }}
+                      className="flex flex-wrap items-center gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={cellAddNewRoomName}
+                        onChange={(e) => setCellAddNewRoomName(e.target.value)}
+                        placeholder="Nome da nova sala (ex.: Sala de Artes, Ateliê)..."
+                        className="flex-1 min-w-[180px] rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!cellAddNewRoomName.trim()}
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Criar sala
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCellAddNewRoomOpen(false);
+                          setCellAddNewRoomName('');
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MOVIMENTAR / GERENCIAR GRADE INDIVIDUAL DO PROFESSOR */}
+      {manageTeacher && (
+        <AdminTeacherScheduleModal
+          key={manageTeacher.id}
+          teacher={manageTeacher}
+          availableLocationTags={allAvailableLocationTags}
+          availableGroupSiglas={activeGroupSiglas}
+          onCreateLocationTag={handleCreateLocationTag}
+          onDeleteLocationTag={handleRemoveLocationTag}
+          onCreateGroupSigla={handleCreateGroupSigla}
+          onRecordHistory={recordAdminChange}
+          onClose={() => setManageTeacherId(null)}
+          onEditMetadata={(target) => {
+            setManageTeacherId(null);
+            onEditTeacher(target);
+          }}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* MODAL: IMPORTAÇÃO DE PLANILHAS EXCEL EM LOTE (GRUPO DE ARQUIVOS OU PASTA) */}
+      {(excelModalOpen || excelPreview) && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={handleCloseExcelModal}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[88vh] rounded-2xl bg-white shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-slate-50">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileSpreadsheet className="h-5 w-5 text-indigo-600" />
+                  Importar Grupo de Planilhas Excel
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {excelPreview ? (
+                    <>
+                      <strong>
+                        {excelPreview.merged.files.length}{' '}
+                        {excelPreview.merged.files.length === 1
+                          ? 'planilha na fila'
+                          : 'planilhas na fila'}
+                      </strong>{' '}
+                      • {excelPreview.merged.teachers.length}{' '}
+                      {excelPreview.merged.teachers.length === 1
+                        ? 'professor consolidado'
+                        : 'professores consolidados'}
+                    </>
+                  ) : (
+                    'Envie várias planilhas ou uma pasta inteira de uma só vez'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={importingExcel || readingExcelFiles}
+                onClick={handleCloseExcelModal}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {/* Área de arrastar e soltar grupo de planilhas ou pasta inteira */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setExcelDropActive(true);
+                }}
+                onDragLeave={() => setExcelDropActive(false)}
+                onDrop={handleExcelDrop}
+                className={`rounded-2xl border-2 border-dashed transition text-center ${
+                  excelPreview ? 'p-4' : 'p-6'
+                } ${
+                  excelDropActive
+                    ? 'border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200'
+                    : 'border-slate-300 bg-slate-50/70 hover:border-indigo-300'
+                }`}
+              >
+                <div className="flex flex-col items-center">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600">
+                    {readingExcelFiles ? (
+                      <FileSpreadsheet className="h-5 w-5 animate-pulse" />
+                    ) : (
+                      <Upload className="h-5 w-5" />
+                    )}
+                  </div>
+                  <div className="mt-2 text-xs sm:text-sm font-bold text-slate-800">
+                    {readingExcelFiles
+                      ? 'Lendo planilhas selecionadas...'
+                      : excelPreview
+                        ? 'Arraste mais planilhas ou outra pasta para adicionar à fila'
+                        : 'Arraste e solte aqui um grupo de planilhas ou uma pasta inteira'}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500 max-w-md">
+                    Você pode selecionar vários arquivos (<code>Ctrl+A</code> /{' '}
+                    <code>Ctrl+Clique</code>), escolher uma pasta completa com todas as
+                    planilhas dos professores ou baixar o modelo em grade (marcando{' '}
+                    <strong>X</strong> onde o professor dá aula).
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={importingExcel || readingExcelFiles}
+                      onClick={() => excelInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer shadow-xs"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {excelPreview
+                        ? 'Adicionar várias planilhas'
+                        : 'Selecionar várias planilhas'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importingExcel || readingExcelFiles}
+                      onClick={() => excelFolderInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <FolderUp className="h-3.5 w-3.5" />
+                      {excelPreview ? 'Adicionar pasta inteira' : 'Selecionar pasta inteira'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importingExcel}
+                      onClick={downloadExcelTemplate}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Baixar Modelo (.xlsx)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {excelPreview && (
+                <>
+                  {/* Lista de arquivos selecionados na fila */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        Planilhas na fila ({excelPreview.merged.files.length}):
+                      </span>
+                      <button
+                        type="button"
+                        disabled={importingExcel || readingExcelFiles}
+                        onClick={handleClearPreviewQueue}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 transition cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Limpar fila
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {excelPreview.merged.files.map((f, idx) => (
+                        <div
+                          key={`${f.fileName}_${idx}`}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                            f.teachersFound > 0
+                              ? 'border-slate-200 bg-slate-50/70'
+                              : 'border-rose-200 bg-rose-50/60'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-800 truncate">
+                              {f.fileName}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {f.formatDetected === 'teacher_grid'
+                                ? 'Grade de aulas do professor (X)'
+                                : f.formatDetected === 'tabular'
+                                  ? 'Formato lista'
+                                  : f.formatDetected === 'matrix'
+                                    ? 'Formato matriz consolidada'
+                                    : 'Sem horários válidos'}{' '}
+                              • {f.teachersFound}{' '}
+                              {f.teachersFound === 1 ? 'professor' : 'professores'} •{' '}
+                              {f.slotsFound} {f.slotsFound === 1 ? 'horário' : 'horários'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={importingExcel}
+                            title="Remover esta planilha da importação"
+                            onClick={() => handleRemovePreviewFile(idx)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-rose-600 transition cursor-pointer shrink-0"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {excelPreview.merged.teachers.length === 0 ? (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-900 space-y-2">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="h-4 w-4 text-rose-600" />
+                        Nenhum horário válido foi encontrado nas planilhas selecionadas.
+                      </div>
+                      <p>
+                        No <strong>modelo em grade</strong>, preencha o campo{' '}
+                        <strong>Professor:</strong> no topo da aba{' '}
+                        <em>Grade de Aulas</em> e marque com <strong>X</strong> os horários em
+                        que o professor <strong>dá aula</strong> (também aceita planilhas em
+                        lista <em>Professor, Segmento, Dia, Horário</em> ou matriz
+                        consolidada).
+                      </p>
+                      <button
+                        type="button"
+                        onClick={downloadExcelTemplate}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        Baixar Planilha Modelo (.xlsx)
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Modo de mesclagem se houver professores já cadastrados */}
+                      {(() => {
+                        const existingNames = new Set(
+                          teachers.map((t) =>
+                            t.name
+                              .trim()
+                              .replace(/\s+/g, ' ')
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase()
+                          )
+                        );
+                        const overlappingCount = excelPreview.merged.teachers.filter((item) =>
+                          existingNames.has(
+                            item.name
+                              .trim()
+                              .replace(/\s+/g, ' ')
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase()
+                          )
+                        ).length;
+
+                        if (overlappingCount === 0) return null;
+
+                        return (
+                          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2 text-xs">
+                            <div className="font-bold text-indigo-950">
+                              {overlappingCount}{' '}
+                              {overlappingCount === 1
+                                ? 'professor já está cadastrado no sistema'
+                                : 'professores já estão cadastrados no sistema'}
+                              . Como deseja importar?
+                            </div>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <label className="flex-1 flex items-start gap-2 rounded-lg border border-indigo-200 bg-white p-2.5 cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name="excelImportMode"
+                                  checked={excelImportMode === 'merge'}
+                                  onChange={() => setExcelImportMode('merge')}
+                                  className="mt-0.5 text-indigo-600"
+                                />
+                                <div>
+                                  <div className="font-semibold text-slate-900">
+                                    Mesclar horários
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    Mantém os horários já salvos e soma os novos das planilhas.
+                                  </div>
+                                </div>
+                              </label>
+                              <label className="flex-1 flex items-start gap-2 rounded-lg border border-indigo-200 bg-white p-2.5 cursor-pointer">
+                                <input
+                                  type="radio"
+                                  name="excelImportMode"
+                                  checked={excelImportMode === 'replace_imported'}
+                                  onChange={() => setExcelImportMode('replace_imported')}
+                                  className="mt-0.5 text-indigo-600"
+                                />
+                                <div>
+                                  <div className="font-semibold text-slate-900">
+                                    Substituir horários
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    Substitui a grade desses professores pela das planilhas.
+                                  </div>
+                                </div>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Lista consolidada dos professores lidos */}
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold text-slate-700">
+                          Professores consolidados ({excelPreview.merged.teachers.length}):
+                        </div>
+                        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden max-h-60 overflow-y-auto">
+                          {excelPreview.merged.teachers.map((item, idx) => {
+                            const normItem = item.name
+                              .trim()
+                              .replace(/\s+/g, ' ')
+                              .normalize('NFD')
+                              .replace(/[\u0300-\u036f]/g, '')
+                              .toLowerCase();
+                            const exists = teachers.some(
+                              (t) =>
+                                t.name
+                                  .trim()
+                                  .replace(/\s+/g, ' ')
+                                  .normalize('NFD')
+                                  .replace(/[\u0300-\u036f]/g, '')
+                                  .toLowerCase() === normItem
+                            );
+
+                            return (
+                              <div
+                                key={`${item.name}_${idx}`}
+                                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-white text-xs"
+                              >
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-slate-900">
+                                      {item.name}
+                                    </span>
+                                    <span className="text-slate-500">({item.subjects})</span>
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                        exists
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {exists ? 'Já cadastrado' : 'Novo'}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1 mt-1">
+                                    {item.segments.map((s) => (
+                                      <span
+                                        key={s}
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${SEGMENTS[s].badgeClasses}`}
+                                      >
+                                        {SEGMENTS[s].shortName}
+                                      </span>
+                                    ))}
+                                    {item.locations.map((loc) => (
+                                      <span
+                                        key={loc}
+                                        className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getLocationTagClasses(loc, allAvailableLocationTags)}`}
+                                      >
+                                        <MapPin className="h-2.5 w-2.5" />
+                                        {loc}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                                <span className="font-semibold text-indigo-700">
+                                  {item.totalSlots}{' '}
+                                  {item.totalSlots === 1 ? 'horário' : 'horários'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Avisos de linhas ignoradas */}
+                  {excelPreview.merged.warnings.length > 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1.5">
+                      <div className="font-bold flex items-center gap-1.5">
+                        <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                        {excelPreview.merged.warnings.length}{' '}
+                        {excelPreview.merged.warnings.length === 1
+                          ? 'aviso encontrado'
+                          : 'avisos encontrados'}{' '}
+                        (linhas ignoradas):
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5 max-h-32 overflow-y-auto text-[11px]">
+                        {excelPreview.merged.warnings.slice(0, 25).map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                        {excelPreview.merged.warnings.length > 25 && (
+                          <li className="font-semibold">
+                            ...e mais {excelPreview.merged.warnings.length - 25} aviso(s).
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={importingExcel || readingExcelFiles}
+                onClick={handleCloseExcelModal}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  importingExcel ||
+                  readingExcelFiles ||
+                  !excelPreview ||
+                  excelPreview.merged.teachers.length === 0
+                }
+                onClick={handleConfirmExcelImport}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer shadow-xs"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {importingExcel
+                  ? 'Importando...'
+                  : excelPreview && excelPreview.merged.teachers.length > 0
+                    ? `Confirmar importação (${excelPreview.merged.teachers.length} ${excelPreview.merged.teachers.length === 1 ? 'professor' : 'professores'} • ${excelPreview.merged.files.length} ${excelPreview.merged.files.length === 1 ? 'planilha' : 'planilhas'})`
+                    : 'Confirmar importação'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TOOLTIP FLUTUANTE INSTANTÂNEO: LOCAL DE AULA E ALERTAS AO PASSAR O MOUSE NO PROFESSOR */}
+      {hoveredTeacherTip &&
+        (() => {
+          const tipTeacher = hoveredTeacherTip.teacher;
+          const tipCtx = hoveredTeacherTip.cellContext;
+          const tipTeacherOverlapsAll =
+            teacherOverlapsMap.get(tipTeacher.id) ?? [];
+          const tipRoomConflictsAll = allRoomConflicts.filter(
+            (rc) => rc.teacherA.id === tipTeacher.id || rc.teacherB.id === tipTeacher.id
+          );
+
+          const cellOverlaps = tipCtx
+            ? getCellOverlaps(
+                tipTeacherOverlapsAll,
+                tipCtx.segment,
+                tipCtx.day,
+                tipCtx.slotId
+              )
+            : [];
+          const cellRoomConflicts = tipCtx
+            ? getTeacherRoomConflictsForCell(
+                allRoomConflicts,
+                tipTeacher.id,
+                tipCtx.segment,
+                tipCtx.day,
+                tipCtx.slotId
+              )
+            : [];
+
+          return (
+            <div
+              style={{
+                left: `${hoveredTeacherTip.x}px`,
+                top: `${hoveredTeacherTip.y}px`,
+              }}
+              className={`pointer-events-none fixed z-[70] -translate-x-1/2 no-print ${
+                hoveredTeacherTip.placement === 'top' ? '-translate-y-full' : ''
+              }`}
+            >
+              <div className="rounded-xl border border-slate-700 bg-slate-900/95 px-3 py-2 text-white shadow-xl backdrop-blur-xs max-w-[290px]">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs font-bold leading-tight">
+                    {tipTeacher.name}
+                  </span>
+                  {(hoveredTeacherTip.groupSigla ||
+                    (tipTeacher.groups ?? []).length > 0) && (
+                    <span className="rounded bg-indigo-500 px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+                      {hoveredTeacherTip.groupSigla ||
+                        (tipTeacher.groups ?? []).join(', ')}
+                    </span>
+                  )}
+                </div>
+                {tipTeacher.subjects && (
+                  <div className="mt-1">
+                    <span
+                      className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                        getSubjectColorTheme(tipTeacher.subjects).badge
+                      }`}
+                    >
+                      {tipTeacher.subjects}
+                    </span>
+                  </div>
+                )}
+                <div className="mt-1.5 pt-1.5 border-t border-slate-700/80">
+                  {(() => {
+                    const tipLocs = tipCtx
+                      ? getEffectiveSlotLocations(
+                          tipTeacher,
+                          tipCtx.segment,
+                          tipCtx.day,
+                          tipCtx.slotId
+                        )
+                      : getAllTeacherLocations(tipTeacher);
+                    const explicitLoc = tipCtx
+                      ? getExplicitSlotLocation(
+                          tipTeacher,
+                          tipCtx.segment,
+                          tipCtx.day,
+                          tipCtx.slotId
+                        )
+                      : '';
+                    return (
+                      <>
+                        <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 flex items-center gap-1 mb-1">
+                          <MapPin className="h-3 w-3 text-indigo-400 shrink-0" />
+                          {explicitLoc
+                            ? 'Sala específica neste horário'
+                            : tipCtx
+                              ? 'Local neste horário'
+                              : 'Locais de aula'}
+                        </div>
+                        {tipLocs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {tipLocs.map((loc) => {
+                              const theme = getLocationColorTheme(
+                                loc,
+                                allAvailableLocationTags
+                              );
+                              return (
+                                <span
+                                  key={loc}
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${theme.badge}`}
+                                >
+                                  <span
+                                    className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`}
+                                  />
+                                  {loc}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-slate-300 italic">
+                            Sem local de aula definido
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+
+                {/* Alertas de conflito de sala e sobreposição do professor */}
+                {tipCtx ? (
+                  (cellRoomConflicts.length > 0 || cellOverlaps.length > 0) && (
+                    <div className="mt-1.5 pt-1.5 border-t border-slate-700/80 space-y-1">
+                      {cellRoomConflicts.length > 0 && (
+                        <div className="rounded-lg border border-rose-500/50 bg-rose-950/80 px-2 py-1 text-[10px] text-rose-200 space-y-0.5">
+                          <div className="font-bold flex items-center gap-1 text-rose-300">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            Conflito de sala neste horário:
+                          </div>
+                          {cellRoomConflicts.map((rc, idx) => (
+                            <div key={`${rc.location}-${rc.otherTeacher.id}-${idx}`}>
+                              <strong>{rc.location}:</strong> {rc.otherTeacher.name} (
+                              {SEGMENTS[rc.otherSegment].shortName}{' '}
+                              {rc.otherSlot.label})
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {cellOverlaps.length > 0 && (
+                        <div className="rounded-lg border border-amber-500/50 bg-amber-950/80 px-2 py-1 text-[10px] text-amber-200 space-y-0.5">
+                          <div className="font-bold flex items-center gap-1 text-amber-300">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            Professor no mesmo horário em:
+                          </div>
+                          {cellOverlaps.map((c, idx) => {
+                            const otherSeg =
+                              c.segmentA === tipCtx.segment &&
+                              c.slotA.id === tipCtx.slotId
+                                ? `${SEGMENTS[c.segmentB].shortName} ${c.slotB.label}`
+                                : `${SEGMENTS[c.segmentA].shortName} ${c.slotA.label}`;
+                            return <div key={idx}>• {otherSeg}</div>;
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  (tipRoomConflictsAll.length > 0 ||
+                    tipTeacherOverlapsAll.length > 0) && (
+                    <div className="mt-1.5 pt-1.5 border-t border-slate-700/80 space-y-1">
+                      {tipRoomConflictsAll.length > 0 && (
+                        <div className="flex items-center gap-1 text-[10px] font-semibold text-rose-300">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>
+                            {tipRoomConflictsAll.length}{' '}
+                            {tipRoomConflictsAll.length === 1
+                              ? 'conflito de sala'
+                              : 'conflitos de sala'}
+                          </span>
+                        </div>
+                      )}
+                      {tipTeacherOverlapsAll.length > 0 && (
+                        <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-300">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          <span>
+                            {tipTeacherOverlapsAll.length}{' '}
+                            {tipTeacherOverlapsAll.length === 1
+                              ? 'sobreposição de horário'
+                              : 'sobreposições de horário'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          );
+        })()}
+    </div>
+  );
+}

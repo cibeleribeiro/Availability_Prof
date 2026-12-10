@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+}
+
+.print-only,
+.print-only-flex,
+.capture-show,
+.capture-show-flex {
+  display: none;
+}
+
+body.capturing-grid-image .no-print {
+  display: none !important;
+}
+
+body.capturing-grid-image .capture-show {
+  display: block !important;
+}
+
+body.capturing-grid-image .capture-show-flex {
+  display: flex !important;
+}
+
+body.capturing-grid-image .print-sticky-reset {
+  position: static !important;
+  top: auto !important;
+}
+
+body.capturing-grid-image .print-scroll-reset {
+  overflow: visible !important;
+}
+
+body.capturing-grid-image .print-chip {
+  white-space: normal !important;
+  overflow: visible !important;
+}
+
+body.capturing-grid-image [data-capture-hidden="true"] {
+  display: none !important;
+}
+
+body.capturing-grid-image [data-capture-active-shift="true"] .print-shift-thead {
+  display: table-header-group !important;
+}
+
+@page {
+  size: A4 landscape;
+  margin: 8mm 10mm;
+}
+
+@media print {
+  *,
+  *::before,
+  *::after {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+    box-shadow: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-only-flex {
+    display: flex !important;
+  }
+
+  .print-container {
+    max-width: none !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-card {
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .print-sticky-reset {
+    position: static !important;
+    top: auto !important;
+  }
+
+  .print-scroll-reset {
+    overflow: visible !important;
+  }
+
+  .print-min-w-0 {
+    min-width: 0 !important;
+  }
+
+  .print-table {
+    min-width: 0 !important;
+    width: 100% !important;
+    table-layout: fixed !important;
+  }
+
+  .print-table thead {
+    display: table-header-group;
+  }
+
+  .print-shift-thead {
+    display: table-header-group !important;
+  }
+
+  .print-shift-break + .print-shift-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-table tr,
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-chip {
+    white-space: normal !important;
+    overflow: visible !important;
+  }
+
+  body[data-print-scope="card"] .print-scope-target:not([data-print-active="true"]) {
+    display: none !important;
+  }
+}
