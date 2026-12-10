@@ -3,6 +3,7 @@ import {
   getFirestore,
   collection,
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   onSnapshot,
@@ -30,6 +31,7 @@ import {
 const LOCAL_STORAGE_KEY = 'gradedocente_teachers_v1';
 const LOCAL_LOCATIONS_KEY = 'gradedocente_location_tags_v1';
 const LOCAL_GROUP_SIGLAS_KEY = 'gradedocente_group_siglas_v1';
+const LOCAL_ADMIN_PREFS_KEY = 'gradedocente_admin_prefs_v1';
 const ADMIN_PASS_STORAGE_KEY = 'gradedocente_admin_pass_v1';
 const COLLECTION_NAME = 'teacher_availabilities';
 const SETTINGS_COLLECTION = 'app_settings';
@@ -57,6 +59,45 @@ function getDb(): Firestore | null {
     firestoreDb = getFirestore(firebaseApp);
   }
   return firestoreDb;
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function ensureNonEmptySegments(
+  segments: SegmentKey[] | undefined,
+  availability: TeacherRecord['availability'],
+  originalSegments?: SegmentKey[]
+): SegmentKey[] {
+  const validKeys: SegmentKey[] = ['infantil', 'fund1', 'fund2'];
+  const segList = Array.isArray(segments) ? segments : [];
+  const unique = validKeys.filter((s) => segList.includes(s));
+  if (unique.length > 0) return unique;
+
+  const fromAvailability = validKeys.filter((seg) =>
+    Object.values(availability[seg] ?? {}).some((slots) => slots.length > 0)
+  );
+  if (fromAvailability.length > 0) return fromAvailability;
+
+  if (Array.isArray(originalSegments)) {
+    const fromOrig = validKeys.filter((s) => originalSegments.includes(s));
+    if (fromOrig.length > 0) return fromOrig;
+  }
+
+  return ['infantil'];
 }
 
 export function getAdminPassword(): string {
@@ -139,6 +180,148 @@ function writeLocalTeachers(teachers: TeacherRecord[]): void {
   window.dispatchEvent(new CustomEvent('gradedocente-local-update'));
 }
 
+const FIRESTORE_MIGRATED_KEY = 'gradedocente_firestore_bootstrapped_v1';
+
+export function getUnsyncedLocalSummary(cloudTeachers: TeacherRecord[]): {
+  unsyncedTeachers: TeacherRecord[];
+  localCustomTagsCount: number;
+  localGroupSiglasCount: number;
+} {
+  const cloudIds = new Set(cloudTeachers.map((t) => t.id));
+  const localTeachers = readLocalTeachers();
+  return {
+    unsyncedTeachers: localTeachers.filter(
+      (t) => Boolean(t.id) && !cloudIds.has(t.id)
+    ),
+    localCustomTagsCount: readLocalCustomTags().length,
+    localGroupSiglasCount: readLocalGroupSiglas().length,
+  };
+}
+
+export async function syncLocalBackupToFirestore(options?: {
+  existingCloudIds?: Set<string>;
+}): Promise<{ imported: number; skippedInvalid: number; failed: number }> {
+  const db = getDb();
+  if (!db) return { imported: 0, skippedInvalid: 0, failed: 0 };
+
+  const localTeachers = readLocalTeachers();
+  let imported = 0;
+  let skippedInvalid = 0;
+  let failed = 0;
+
+  for (const r of localTeachers) {
+    if (options?.existingCloudIds?.has(r.id)) continue;
+    const cleanName = String(r.name ?? '').trim();
+    if (cleanName.length < 2) {
+      skippedInvalid++;
+      continue;
+    }
+    try {
+      const hasOriginal = Boolean(r.originalAvailability);
+      await saveTeacher(
+        {
+          id: r.id,
+          name: cleanName,
+          subjects: String(r.subjects || ''),
+          contact: String(r.contact || ''),
+          notes: String(r.notes || ''),
+          locations: normalizeLocations(r.locations),
+          groups: normalizeLocations(r.groups),
+          slotGroups: normalizeSlotGroups(r.slotGroups),
+          originalSlotGroups: r.originalSlotGroups
+            ? normalizeSlotGroups(r.originalSlotGroups)
+            : undefined,
+          slotLocations: normalizeSlotGroups(r.slotLocations),
+          originalSlotLocations: r.originalSlotLocations
+            ? normalizeSlotGroups(r.originalSlotLocations)
+            : undefined,
+          segments: Array.isArray(r.segments) ? r.segments : [],
+          availability: normalizeAvailability(r.availability),
+          originalSegments: r.originalSegments,
+          originalAvailability: r.originalAvailability
+            ? normalizeAvailability(r.originalAvailability)
+            : undefined,
+          createdAt: r.createdAt,
+        },
+        { source: hasOriginal ? 'admin' : 'teacher' }
+      );
+      imported++;
+    } catch (err) {
+      console.error('Erro ao sincronizar professor local para Firestore:', r.name, err);
+      failed++;
+    }
+  }
+
+  const customTags = readLocalCustomTags();
+  const excludedTags = readLocalExcludedTags();
+  if (customTags.length > 0 || excludedTags.length > 0) {
+    const locRef = doc(db, SETTINGS_COLLECTION, 'location_tags');
+    const existingLocSnap = await getDoc(locRef);
+    const existingData = existingLocSnap.data() as
+      | { customTags?: string[]; excludedDefaultTags?: string[] }
+      | undefined;
+    const mergedCustom = normalizeLocations([
+      ...(existingData?.customTags ?? []),
+      ...customTags,
+    ]);
+    const mergedExcluded = normalizeLocations([
+      ...(existingData?.excludedDefaultTags ?? []),
+      ...excludedTags,
+    ]);
+    await setDoc(
+      locRef,
+      {
+        customTags: mergedCustom,
+        excludedDefaultTags: mergedExcluded,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  }
+
+  const groupSiglas = readLocalGroupSiglas();
+  const enabledGroupSiglas = readLocalEnabledGroupSiglas();
+  if (groupSiglas.length > 0 || enabledGroupSiglas.length > 0) {
+    const sigRef = doc(db, SETTINGS_COLLECTION, 'group_siglas');
+    const existingSigSnap = await getDoc(sigRef);
+    const existingData = existingSigSnap.data() as
+      | { siglas?: string[]; enabledSiglas?: string[] }
+      | undefined;
+    const mergedSiglas = normalizeLocations([
+      ...(existingData?.siglas ?? []),
+      ...groupSiglas,
+    ]);
+    const mergedEnabled = normalizeLocations([
+      ...(existingData?.enabledSiglas ?? []),
+      ...enabledGroupSiglas,
+    ]);
+    await setDoc(
+      sigRef,
+      {
+        siglas: mergedSiglas,
+        enabledSiglas: mergedEnabled,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  }
+
+  if (failed === 0) {
+    localStorage.setItem(FIRESTORE_MIGRATED_KEY, '1');
+  }
+  return { imported, skippedInvalid, failed };
+}
+
+async function syncLocalDataToFirestoreIfNeeded(): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  if (localStorage.getItem(FIRESTORE_MIGRATED_KEY) === '1') return;
+  const result = await syncLocalBackupToFirestore();
+  if (result.failed > 0) {
+    localStorage.removeItem(FIRESTORE_MIGRATED_KEY);
+  }
+}
+
 export function subscribeTeachers(
   onData: (teachers: TeacherRecord[]) => void,
   onError?: (err: Error) => void
@@ -147,9 +330,27 @@ export function subscribeTeachers(
 
   if (db) {
     const q = query(collection(db, COLLECTION_NAME), orderBy('updatedAt', 'desc'));
+    let migrationAttempted = false;
     return onSnapshot(
       q,
       (snapshot) => {
+        if (snapshot.empty && !migrationAttempted) {
+          migrationAttempted = true;
+          const hasAnyLocalData =
+            readLocalTeachers().length > 0 ||
+            readLocalCustomTags().length > 0 ||
+            readLocalGroupSiglas().length > 0;
+          if (
+            localStorage.getItem(FIRESTORE_MIGRATED_KEY) !== '1' &&
+            hasAnyLocalData
+          ) {
+            void syncLocalDataToFirestoreIfNeeded().catch((err) => {
+              localStorage.removeItem(FIRESTORE_MIGRATED_KEY);
+              console.error('Erro ao migrar dados locais para Firestore:', err);
+            });
+            return;
+          }
+        }
         const list: TeacherRecord[] = snapshot.docs.map((d) =>
           hydrateTeacherRecord(d.data() as TeacherRecord, d.id)
         );
@@ -197,8 +398,14 @@ export async function saveTeacher(
   const now = new Date().toISOString();
   const normalizedAv = normalizeAvailability(input.availability);
 
+  const normalizedSegments = ensureNonEmptySegments(
+    input.segments,
+    normalizedAv,
+    input.originalSegments
+  );
+
   let originalAvailability = normalizedAv;
-  let originalSegments = [...input.segments];
+  let originalSegments = [...normalizedSegments];
   const slotGroups = normalizeSlotGroups(input.slotGroups);
   let originalSlotGroups = { ...slotGroups };
   const slotLocations = normalizeSlotGroups(input.slotLocations);
@@ -211,7 +418,7 @@ export async function saveTeacher(
     originalSegments =
       input.originalSegments && input.originalSegments.length > 0
         ? [...input.originalSegments]
-        : [...input.segments];
+        : [...normalizedSegments];
     originalSlotGroups = input.originalSlotGroups
       ? normalizeSlotGroups(input.originalSlotGroups)
       : { ...slotGroups };
@@ -220,20 +427,23 @@ export async function saveTeacher(
       : { ...slotLocations };
   } else {
     originalAvailability = cloneAvailability(normalizedAv);
-    originalSegments = [...input.segments];
+    originalSegments = [...normalizedSegments];
     originalSlotGroups = { ...slotGroups };
     originalSlotLocations = { ...slotLocations };
   }
 
-  const record: TeacherRecord = {
+  const cleanName = String(input.name ?? '').trim();
+  const safeName = cleanName.length >= 2 ? cleanName.slice(0, 120) : cleanName || 'Professor';
+
+  const record: TeacherRecord = stripUndefinedDeep({
     id: input.id || `prof_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    name: input.name.trim(),
-    subjects: input.subjects.trim(),
-    contact: input.contact.trim(),
-    notes: input.notes.trim(),
+    name: safeName,
+    subjects: String(input.subjects ?? '').trim(),
+    contact: String(input.contact ?? '').trim(),
+    notes: String(input.notes ?? '').trim(),
     locations: normalizeLocations(input.locations),
     groups: normalizeLocations(input.groups),
-    segments: [...input.segments],
+    segments: normalizedSegments,
     availability: normalizedAv,
     originalSegments,
     originalAvailability,
@@ -244,13 +454,16 @@ export async function saveTeacher(
     modifiedByAdmin:
       source === 'admin' &&
       (!isAvailabilityEqual(normalizedAv, originalAvailability) ||
-        !isSegmentsEqual(input.segments, originalSegments)),
+        !isSegmentsEqual(normalizedSegments, originalSegments)),
     createdAt: input.createdAt || now,
     updatedAt: now,
-  };
+  });
 
   const db = getDb();
   if (db) {
+    if (record.name.length < 2) {
+      throw new Error('Nome do professor deve ter pelo menos 2 caracteres.');
+    }
     await setDoc(doc(db, COLLECTION_NAME, record.id), record);
     return record;
   }
@@ -612,21 +825,43 @@ export function subscribeLocationTags(
 
   if (db) {
     const ref = doc(db, SETTINGS_COLLECTION, 'location_tags');
+    let seededTags = false;
     return onSnapshot(
       ref,
       (snap) => {
+        if (!snap.exists() && !seededTags) {
+          seededTags = true;
+          const localCustom = readLocalCustomTags();
+          const localExcluded = readLocalExcludedTags();
+          if (localCustom.length > 0 || localExcluded.length > 0) {
+            void setDoc(
+              ref,
+              {
+                customTags: localCustom,
+                excludedDefaultTags: localExcluded,
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true }
+            ).catch((err) => console.error('Erro ao enviar tags locais:', err));
+          }
+        }
         const data = snap.data() as
           | { customTags?: string[]; excludedDefaultTags?: string[] }
           | undefined;
-        const custom = normalizeLocations(data?.customTags ?? []);
+        const custom = snap.exists()
+          ? normalizeLocations(data?.customTags ?? [])
+          : readLocalCustomTags();
         const excluded = Array.isArray(data?.excludedDefaultTags)
           ? normalizeLocations(data.excludedDefaultTags)
           : readLocalExcludedTags();
-        if (Array.isArray(data?.excludedDefaultTags)) {
-          localStorage.setItem(
-            LOCAL_EXCLUDED_LOCATIONS_KEY,
-            JSON.stringify(excluded)
-          );
+        if (snap.exists()) {
+          localStorage.setItem(LOCAL_LOCATIONS_KEY, JSON.stringify(custom));
+          if (Array.isArray(data?.excludedDefaultTags)) {
+            localStorage.setItem(
+              LOCAL_EXCLUDED_LOCATIONS_KEY,
+              JSON.stringify(excluded)
+            );
+          }
         }
         onData(mergeWithDefaultLocationTags(custom, excluded), custom);
       },
@@ -670,21 +905,38 @@ export async function addCustomLocationTag(tag: string): Promise<string[]> {
   if (!clean) return readLocalCustomTags();
 
   const low = clean.toLowerCase();
-  const nextExcluded = readLocalExcludedTags().filter(
-    (t) => t.toLowerCase() !== low
-  );
+  const db = getDb();
+
+  let baseCustom = readLocalCustomTags();
+  let baseExcluded = readLocalExcludedTags();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'location_tags'));
+      const data = snap.data() as
+        | { customTags?: string[]; excludedDefaultTags?: string[] }
+        | undefined;
+      if (Array.isArray(data?.customTags)) {
+        baseCustom = normalizeLocations([...data.customTags, ...baseCustom]);
+      }
+      if (Array.isArray(data?.excludedDefaultTags)) {
+        baseExcluded = normalizeLocations(data.excludedDefaultTags);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  const nextExcluded = baseExcluded.filter((t) => t.toLowerCase() !== low);
   writeLocalExcludedTags(nextExcluded);
 
-  const current = readLocalCustomTags();
   const isDefault = DEFAULT_LOCATION_TAGS.some(
     (d) => d.trim().toLowerCase() === low
   );
   const next = isDefault
-    ? current.filter((t) => t.toLowerCase() !== low)
-    : normalizeLocations([...current, clean]);
+    ? baseCustom.filter((t) => t.toLowerCase() !== low)
+    : normalizeLocations([...baseCustom, clean]);
   writeLocalCustomTags(next);
 
-  const db = getDb();
   if (db) {
     await setDoc(
       doc(db, SETTINGS_COLLECTION, 'location_tags'),
@@ -710,21 +962,37 @@ export async function removeLocationTag(
   const target = tag.trim().toLowerCase();
   if (!target) return readLocalCustomTags();
 
-  const nextCustom = readLocalCustomTags().filter(
-    (t) => t.toLowerCase() !== target
-  );
+  const db = getDb();
+  let baseCustom = readLocalCustomTags();
+  let baseExcluded = readLocalExcludedTags();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'location_tags'));
+      const data = snap.data() as
+        | { customTags?: string[]; excludedDefaultTags?: string[] }
+        | undefined;
+      if (Array.isArray(data?.customTags)) {
+        baseCustom = normalizeLocations(data.customTags);
+      }
+      if (Array.isArray(data?.excludedDefaultTags)) {
+        baseExcluded = normalizeLocations(data.excludedDefaultTags);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  const nextCustom = baseCustom.filter((t) => t.toLowerCase() !== target);
   writeLocalCustomTags(nextCustom);
 
   const matchingDefault = DEFAULT_LOCATION_TAGS.find(
     (d) => d.trim().toLowerCase() === target
   );
-  const currentExcluded = readLocalExcludedTags();
   const nextExcluded = matchingDefault
-    ? normalizeLocations([...currentExcluded, matchingDefault])
-    : currentExcluded;
+    ? normalizeLocations([...baseExcluded, matchingDefault])
+    : baseExcluded;
   writeLocalExcludedTags(nextExcluded);
 
-  const db = getDb();
   if (db) {
     await setDoc(
       doc(db, SETTINGS_COLLECTION, 'location_tags'),
@@ -841,7 +1109,9 @@ export function subscribeGroupSiglas(
       (snap) => {
         const data = snap.data() as { siglas?: string[] } | undefined;
         if (data && Array.isArray(data.siglas)) {
-          onData(normalizeLocations(data.siglas));
+          const next = normalizeLocations(data.siglas);
+          localStorage.setItem(LOCAL_GROUP_SIGLAS_KEY, JSON.stringify(next));
+          onData(next);
         } else {
           onData(readLocalGroupSiglas());
         }
@@ -886,9 +1156,19 @@ export function subscribeEnabledGroupSiglas(
           | { siglas?: string[]; enabledSiglas?: string[] }
           | undefined;
         if (data && Array.isArray(data.enabledSiglas)) {
-          onData(normalizeLocations(data.enabledSiglas));
+          const next = normalizeLocations(data.enabledSiglas);
+          localStorage.setItem(
+            LOCAL_ENABLED_GROUP_SIGLAS_KEY,
+            JSON.stringify(next)
+          );
+          onData(next);
         } else if (data && Array.isArray(data.siglas)) {
-          onData(normalizeLocations(data.siglas));
+          const next = normalizeLocations(data.siglas);
+          localStorage.setItem(
+            LOCAL_ENABLED_GROUP_SIGLAS_KEY,
+            JSON.stringify(next)
+          );
+          onData(next);
         } else {
           onData(readLocalEnabledGroupSiglas());
         }
@@ -943,14 +1223,33 @@ export async function addGroupSigla(sigla: string): Promise<string[]> {
   const clean = sigla.trim().replace(/\s+/g, ' ');
   if (!clean) return readLocalGroupSiglas();
 
-  const current = readLocalGroupSiglas();
+  const db = getDb();
+  let current = readLocalGroupSiglas();
+  let currentEnabled = readLocalEnabledGroupSiglas();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'group_siglas'));
+      const data = snap.data() as
+        | { siglas?: string[]; enabledSiglas?: string[] }
+        | undefined;
+      if (Array.isArray(data?.siglas)) {
+        current = normalizeLocations(data.siglas);
+      }
+      if (Array.isArray(data?.enabledSiglas)) {
+        currentEnabled = normalizeLocations(data.enabledSiglas);
+      } else if (Array.isArray(data?.siglas)) {
+        currentEnabled = normalizeLocations(data.siglas);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
   const next = normalizeLocations([...current, clean]);
-  const currentEnabled = readLocalEnabledGroupSiglas();
   const nextEnabled = normalizeLocations([...currentEnabled, clean]);
   writeLocalGroupSiglas(next);
   writeLocalEnabledGroupSiglas(nextEnabled);
 
-  const db = getDb();
   if (db) {
     await setDoc(
       doc(db, SETTINGS_COLLECTION, 'group_siglas'),
@@ -963,14 +1262,33 @@ export async function addGroupSigla(sigla: string): Promise<string[]> {
 
 export async function removeGroupSigla(sigla: string): Promise<string[]> {
   const target = sigla.trim().toLowerCase();
-  const next = readLocalGroupSiglas().filter((s) => s.toLowerCase() !== target);
-  const nextEnabled = readLocalEnabledGroupSiglas().filter(
-    (s) => s.toLowerCase() !== target
-  );
+  const db = getDb();
+  let current = readLocalGroupSiglas();
+  let currentEnabled = readLocalEnabledGroupSiglas();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'group_siglas'));
+      const data = snap.data() as
+        | { siglas?: string[]; enabledSiglas?: string[] }
+        | undefined;
+      if (Array.isArray(data?.siglas)) {
+        current = normalizeLocations(data.siglas);
+      }
+      if (Array.isArray(data?.enabledSiglas)) {
+        currentEnabled = normalizeLocations(data.enabledSiglas);
+      } else if (Array.isArray(data?.siglas)) {
+        currentEnabled = normalizeLocations(data.siglas);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  const next = current.filter((s) => s.toLowerCase() !== target);
+  const nextEnabled = currentEnabled.filter((s) => s.toLowerCase() !== target);
   writeLocalGroupSiglas(next);
   writeLocalEnabledGroupSiglas(nextEnabled);
 
-  const db = getDb();
   if (db) {
     await setDoc(
       doc(db, SETTINGS_COLLECTION, 'group_siglas'),
@@ -979,6 +1297,279 @@ export async function removeGroupSigla(sigla: string): Promise<string[]> {
     );
   }
   return next;
+}
+
+export interface CloudAdminPreferences {
+  activeTab?: 'consolidated' | 'byTeacher' | 'byLocation' | 'teachers' | 'exports';
+  selectedViewTeacherId?: string;
+  matrixSegment?: SegmentKey;
+  restrictDragToOriginal?: boolean;
+  cellLabelMode?: 'teacher' | 'subject';
+  cellColorMode?: 'subject' | 'location';
+  showFreeSpaces?: boolean;
+  updatedAt?: string;
+}
+
+export function readLocalAdminPreferences(): CloudAdminPreferences {
+  try {
+    const raw = localStorage.getItem(LOCAL_ADMIN_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function subscribeAdminPreferences(
+  onData: (prefs: CloudAdminPreferences) => void
+): () => void {
+  const db = getDb();
+  if (!db) return () => {};
+
+  const ref = doc(db, SETTINGS_COLLECTION, 'admin_preferences');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as CloudAdminPreferences | undefined;
+      if (!data) return;
+      try {
+        const merged = { ...readLocalAdminPreferences(), ...data };
+        localStorage.setItem(LOCAL_ADMIN_PREFS_KEY, JSON.stringify(merged));
+      } catch {
+        // Ignore storage quota errors
+      }
+      onData(data);
+    },
+    (err) => {
+      console.error('Erro ao sincronizar preferências na nuvem:', err);
+    }
+  );
+}
+
+export async function saveAdminPreferences(
+  prefs: CloudAdminPreferences
+): Promise<void> {
+  const payload = stripUndefinedDeep({
+    ...prefs,
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    localStorage.setItem(LOCAL_ADMIN_PREFS_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+  const db = getDb();
+  if (db) {
+    await setDoc(doc(db, SETTINGS_COLLECTION, 'admin_preferences'), payload, {
+      merge: true,
+    });
+  }
+}
+
+export const CLIENT_SESSION_ID = `cli_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const LOCAL_WORKSPACE_VERSION_KEY = 'gradedocente_workspace_version_v1';
+
+export interface WorkspaceVersionInfo {
+  version: number;
+  savedAt: string;
+  teacherCount: number;
+  clientId?: string;
+}
+
+export function subscribeWorkspaceVersion(
+  onData: (info: WorkspaceVersionInfo) => void
+): () => void {
+  const db = getDb();
+  if (db) {
+    const ref = doc(db, SETTINGS_COLLECTION, 'workspace_version');
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as WorkspaceVersionInfo | undefined;
+        if (!data || typeof data.version !== 'number') return;
+        try {
+          localStorage.setItem(LOCAL_WORKSPACE_VERSION_KEY, JSON.stringify(data));
+        } catch {
+          // Ignore storage quota errors
+        }
+        onData(data);
+      },
+      (err) => {
+        console.error('Erro ao acompanhar versão da nuvem:', err);
+      }
+    );
+  }
+
+  try {
+    const raw = localStorage.getItem(LOCAL_WORKSPACE_VERSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as WorkspaceVersionInfo;
+      if (parsed && typeof parsed.version === 'number') onData(parsed);
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return () => {};
+}
+
+export async function publishWorkspaceVersionToCloud(params: {
+  teachers: TeacherRecord[];
+  customLocationTags?: string[];
+  catalogGroupSiglas?: string[];
+  enabledGroupSiglas?: string[];
+  adminPrefs?: CloudAdminPreferences;
+}): Promise<WorkspaceVersionInfo> {
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  // Mescla professores atualmente em memória com eventuais cadastros apenas locais
+  const byId = new Map<string, TeacherRecord>();
+  for (const lt of readLocalTeachers()) {
+    if (lt?.id) byId.set(lt.id, lt);
+  }
+  for (const t of params.teachers) {
+    if (t?.id) byId.set(t.id, t);
+  }
+  const mergedTeachers = Array.from(byId.values());
+
+  if (db) {
+    await Promise.all(
+      mergedTeachers.map(async (r) => {
+        const cleanName = String(r.name ?? '').trim();
+        if (cleanName.length < 2) return;
+        const hasOriginal = Boolean(r.originalAvailability);
+        await saveTeacher(
+          {
+            id: r.id,
+            name: cleanName,
+            subjects: String(r.subjects || ''),
+            contact: String(r.contact || ''),
+            notes: String(r.notes || ''),
+            locations: normalizeLocations(r.locations),
+            groups: normalizeLocations(r.groups),
+            slotGroups: normalizeSlotGroups(r.slotGroups),
+            originalSlotGroups: r.originalSlotGroups
+              ? normalizeSlotGroups(r.originalSlotGroups)
+              : undefined,
+            slotLocations: normalizeSlotGroups(r.slotLocations),
+            originalSlotLocations: r.originalSlotLocations
+              ? normalizeSlotGroups(r.originalSlotLocations)
+              : undefined,
+            segments: Array.isArray(r.segments) ? r.segments : [],
+            availability: normalizeAvailability(r.availability),
+            originalSegments: r.originalSegments,
+            originalAvailability: r.originalAvailability
+              ? normalizeAvailability(r.originalAvailability)
+              : undefined,
+            createdAt: r.createdAt,
+          },
+          { source: hasOriginal ? 'admin' : 'teacher' }
+        );
+      })
+    );
+
+    // Garante catálogo de locais sincronizado
+    const locRef = doc(db, SETTINGS_COLLECTION, 'location_tags');
+    const locSnap = await getDoc(locRef);
+    const existingLoc = locSnap.data() as
+      | { customTags?: string[]; excludedDefaultTags?: string[] }
+      | undefined;
+    const mergedCustomTags = normalizeLocations([
+      ...(existingLoc?.customTags ?? []),
+      ...(params.customLocationTags ?? []),
+      ...readLocalCustomTags(),
+    ]);
+    const mergedExcludedTags = normalizeLocations([
+      ...(existingLoc?.excludedDefaultTags ?? []),
+      ...readLocalExcludedTags(),
+    ]);
+    await setDoc(
+      locRef,
+      {
+        customTags: mergedCustomTags,
+        excludedDefaultTags: mergedExcludedTags,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    // Garante catálogo e seleção de siglas sincronizados
+    const sigRef = doc(db, SETTINGS_COLLECTION, 'group_siglas');
+    const sigSnap = await getDoc(sigRef);
+    const existingSig = sigSnap.data() as
+      | { siglas?: string[]; enabledSiglas?: string[] }
+      | undefined;
+    const mergedSiglas = normalizeLocations([
+      ...(params.catalogGroupSiglas ?? readLocalGroupSiglas()),
+      ...(existingSig?.siglas ?? []),
+    ]);
+    const nextEnabledSiglas = normalizeLocations(
+      params.enabledGroupSiglas ??
+        existingSig?.enabledSiglas ??
+        readLocalEnabledGroupSiglas()
+    );
+    await setDoc(
+      sigRef,
+      {
+        siglas: mergedSiglas,
+        enabledSiglas: nextEnabledSiglas,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    if (params.adminPrefs) {
+      await saveAdminPreferences(params.adminPrefs);
+    }
+
+    localStorage.setItem(FIRESTORE_MIGRATED_KEY, '1');
+
+    const verRef = doc(db, SETTINGS_COLLECTION, 'workspace_version');
+    const verSnap = await getDoc(verRef);
+    const prevVer = verSnap.exists()
+      ? Number((verSnap.data() as WorkspaceVersionInfo)?.version ?? 0)
+      : 0;
+    const nextInfo: WorkspaceVersionInfo = {
+      version: prevVer + 1,
+      savedAt: now,
+      teacherCount: mergedTeachers.length,
+      clientId: CLIENT_SESSION_ID,
+    };
+    await setDoc(verRef, nextInfo);
+    try {
+      localStorage.setItem(LOCAL_WORKSPACE_VERSION_KEY, JSON.stringify(nextInfo));
+    } catch {
+      // Ignore storage quota errors
+    }
+    return nextInfo;
+  }
+
+  // Modo local fallback
+  let prevLocalVer = 0;
+  try {
+    const raw = localStorage.getItem(LOCAL_WORKSPACE_VERSION_KEY);
+    if (raw) {
+      prevLocalVer = Number((JSON.parse(raw) as WorkspaceVersionInfo)?.version ?? 0);
+    }
+  } catch {
+    prevLocalVer = 0;
+  }
+  const localInfo: WorkspaceVersionInfo = {
+    version: prevLocalVer + 1,
+    savedAt: now,
+    teacherCount: mergedTeachers.length,
+    clientId: CLIENT_SESSION_ID,
+  };
+  writeLocalTeachers(mergedTeachers);
+  try {
+    localStorage.setItem(LOCAL_WORKSPACE_VERSION_KEY, JSON.stringify(localInfo));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return localInfo;
 }
 
 export async function deleteTeacher(id: string): Promise<void> {

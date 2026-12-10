@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -35,6 +35,8 @@ import {
 import { saveTeacher } from '../services/storage';
 import { ScheduleGrid } from './ScheduleGrid';
 
+const TEACHER_DRAFT_STORAGE_KEY = 'gradedocente_teacher_draft_v1';
+
 interface TeacherPortalProps {
   existingTeachers: TeacherRecord[];
   editingTeacher?: TeacherRecord | null;
@@ -57,21 +59,47 @@ export function TeacherPortal({
   editSource = 'teacher',
   onCancelExternalEdit,
 }: TeacherPortalProps) {
+  const [draftInit] = useState<{
+    name?: string;
+    subjects?: string;
+    contact?: string;
+    notes?: string;
+    segments?: SegmentKey[];
+    availability?: AvailabilityMap;
+  }>(() => {
+    if (editingTeacher) return {};
+    try {
+      const raw = localStorage.getItem(TEACHER_DRAFT_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
   const [editingId, setEditingId] = useState<string | undefined>(editingTeacher?.id);
   const [createdAt, setCreatedAt] = useState<string | undefined>(
     editingTeacher?.createdAt
   );
-  const [name, setName] = useState(editingTeacher?.name ?? '');
-  const [subjects, setSubjects] = useState(editingTeacher?.subjects ?? '');
-  const [contact, setContact] = useState(editingTeacher?.contact ?? '');
-  const [notes, setNotes] = useState(editingTeacher?.notes ?? '');
+  const [name, setName] = useState(editingTeacher?.name ?? draftInit.name ?? '');
+  const [subjects, setSubjects] = useState(
+    editingTeacher?.subjects ?? draftInit.subjects ?? ''
+  );
+  const [contact, setContact] = useState(
+    editingTeacher?.contact ?? draftInit.contact ?? ''
+  );
+  const [notes, setNotes] = useState(editingTeacher?.notes ?? draftInit.notes ?? '');
   const [selectedSegments, setSelectedSegments] = useState<SegmentKey[]>(
-    editingTeacher?.segments ?? []
+    editingTeacher?.segments ??
+      (Array.isArray(draftInit.segments) ? draftInit.segments : [])
   );
   const [availability, setAvailability] = useState<AvailabilityMap>(() =>
     editingTeacher
       ? normalizeAvailability(editingTeacher.availability)
-      : createEmptyAvailability()
+      : draftInit.availability
+        ? normalizeAvailability(draftInit.availability)
+        : createEmptyAvailability()
   );
 
   const [lookupOpen, setLookupOpen] = useState(false);
@@ -82,6 +110,45 @@ export function TeacherPortal({
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savedRecord, setSavedRecord] = useState<TeacherRecord | null>(null);
+
+  useEffect(() => {
+    if (editingTeacher || editingId || savedRecord) return;
+    try {
+      const hasAnyData =
+        Boolean(name.trim()) ||
+        Boolean(subjects.trim()) ||
+        Boolean(contact.trim()) ||
+        Boolean(notes.trim()) ||
+        selectedSegments.length > 0;
+      if (!hasAnyData) {
+        localStorage.removeItem(TEACHER_DRAFT_STORAGE_KEY);
+        return;
+      }
+      localStorage.setItem(
+        TEACHER_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          name,
+          subjects,
+          contact,
+          notes,
+          segments: selectedSegments,
+          availability,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [
+    editingTeacher,
+    editingId,
+    savedRecord,
+    name,
+    subjects,
+    contact,
+    notes,
+    selectedSegments,
+    availability,
+  ]);
 
   const matchingExistingTeacher = useMemo(() => {
     const normalized = normalizeTeacherName(name);
@@ -146,6 +213,11 @@ export function TeacherPortal({
   }
 
   function resetForm() {
+    try {
+      localStorage.removeItem(TEACHER_DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
     setEditingId(undefined);
     setCreatedAt(undefined);
     setName('');
@@ -319,6 +391,13 @@ export function TeacherPortal({
         },
         { source: editSource }
       );
+      if (!editingTeacher && !resolvedId) {
+        try {
+          localStorage.removeItem(TEACHER_DRAFT_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+      }
       setDuplicateModalTeacher(null);
       setSavedRecord(saved);
       window.scrollTo({ top: 0, behavior: 'smooth' });

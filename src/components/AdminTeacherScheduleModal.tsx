@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -121,6 +121,8 @@ export function AdminTeacherScheduleModal({
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [restrictMoveToOriginal, setRestrictMoveToOriginal] = useState<boolean>(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const lastSavedTeacherRef = useRef<TeacherRecord>(teacher);
 
   function captureSnapshot(): DraftSnapshot {
     return {
@@ -209,12 +211,27 @@ export function AdminTeacherScheduleModal({
     );
   }, [draftAvailability, draftSegments, draftSlotGroups, draftSlotLocations, teacher]);
 
-  const differsFromOriginal = useMemo(
-    () =>
+  const differsFromOriginal = useMemo(() => {
+    const origGroups = normalizeSlotGroups(teacher.originalSlotGroups);
+    const origLocs = normalizeSlotGroups(teacher.originalSlotLocations);
+    const curGroups = normalizeSlotGroups(draftSlotGroups);
+    const curLocs = normalizeSlotGroups(draftSlotLocations);
+    return (
       !isAvailabilityEqual(draftAvailability, originalAvailability) ||
-      !isSegmentsEqual(draftSegments, originalSegments),
-    [draftAvailability, draftSegments, originalAvailability, originalSegments]
-  );
+      !isSegmentsEqual(draftSegments, originalSegments) ||
+      JSON.stringify(curGroups) !== JSON.stringify(origGroups) ||
+      JSON.stringify(curLocs) !== JSON.stringify(origLocs)
+    );
+  }, [
+    draftAvailability,
+    draftSegments,
+    draftSlotGroups,
+    draftSlotLocations,
+    originalAvailability,
+    originalSegments,
+    teacher.originalSlotGroups,
+    teacher.originalSlotLocations,
+  ]);
 
   function isInOriginal(seg: SegmentKey, day: DayKey, slotId: string): boolean {
     return (originalAvailability[seg]?.[day] ?? []).includes(slotId);
@@ -374,9 +391,16 @@ export function AdminTeacherScheduleModal({
     }
   }
 
-  async function handleSave() {
+  async function persistDraft(options?: { closeAfter?: boolean; silent?: boolean }) {
+    if (!hasUnsavedChanges) {
+      if (options?.closeAfter) onClose();
+      return;
+    }
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
+      const previous = lastSavedTeacherRef.current;
       const saved = await saveTeacher(
         {
           ...teacher,
@@ -391,12 +415,47 @@ export function AdminTeacherScheduleModal({
         },
         { source: 'admin' }
       );
-      onRecordHistory?.(`Alterar grade de ${teacher.name}`, teacher, saved);
-      onNotify(`Alterações na grade de ${teacher.name} salvas com sucesso!`);
-      onClose();
+      lastSavedTeacherRef.current = saved;
+      onRecordHistory?.(`Alterar grade de ${teacher.name}`, previous, saved);
+      if (!options?.silent) {
+        onNotify(`Alterações na grade de ${teacher.name} salvas com sucesso!`);
+      }
+      if (options?.closeAfter) {
+        onClose();
+      }
+    } catch (err) {
+      console.error('Erro ao salvar alterações da grade:', err);
+      onNotify('Erro ao salvar alterações na nuvem. Verifique sua conexão e tente novamente.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
+  }
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const timer = window.setTimeout(() => {
+      void persistDraft({ silent: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    hasUnsavedChanges,
+    draftAvailability,
+    draftSegments,
+    draftSlotGroups,
+    draftSlotLocations,
+  ]);
+
+  async function handleCloseWithFlush() {
+    if (hasUnsavedChanges) {
+      await persistDraft({ closeAfter: true, silent: true });
+      return;
+    }
+    onClose();
+  }
+
+  async function handleSave() {
+    await persistDraft({ closeAfter: true, silent: false });
   }
 
   async function handleResetToOriginal() {
@@ -409,6 +468,7 @@ export function AdminTeacherScheduleModal({
     try {
       pushUndoSnapshot();
       const restored = await resetTeacherToOriginal(teacher);
+      lastSavedTeacherRef.current = restored;
       onRecordHistory?.(`Resetar grade de ${teacher.name}`, teacher, restored);
       setDraftSegments([...restored.segments]);
       setDraftAvailability(cloneAvailability(restored.availability));
@@ -475,7 +535,7 @@ export function AdminTeacherScheduleModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 sm:p-5 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={() => void handleCloseWithFlush()}
     >
       <div
         className="w-full max-w-5xl max-h-[92vh] rounded-2xl bg-slate-50 shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
@@ -496,8 +556,8 @@ export function AdminTeacherScheduleModal({
               )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Arraste horários para movimentar, clique para adicionar ou excluir, ou reste
-              para a versão original enviada pelo professor.
+              Arraste horários para movimentar, adicione/edite salas ou restaure para a
+              versão original — todas as mudanças são salvas automaticamente.
             </p>
           </div>
 
@@ -514,14 +574,17 @@ export function AdminTeacherScheduleModal({
             </button>
             <button
               type="button"
-              onClick={() => onEditMetadata(teacher)}
+              onClick={async () => {
+                await persistDraft({ silent: true });
+                onEditMetadata(teacher);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
             >
               Editar dados
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => void handleCloseWithFlush()}
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
             >
               <X className="h-5 w-5" />
@@ -1333,34 +1396,46 @@ export function AdminTeacherScheduleModal({
           })}
         </div>
 
-        {/* Rodapé de confirmação */}
+        {/* Rodapé de confirmação (salvamento automático) */}
         <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500">
-            {hasUnsavedChanges ? (
-              <span className="font-semibold text-indigo-700">
-                Você tem alterações não salvas na grade deste professor.
+          <div className="text-xs flex items-center gap-1.5">
+            {saving ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-700">
+                <Save className="h-3.5 w-3.5 animate-pulse" />
+                Salvando alterações automaticamente...
+              </span>
+            ) : hasUnsavedChanges ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-amber-700">
+                <Save className="h-3.5 w-3.5" />
+                Sincronizando alterações...
               </span>
             ) : (
-              <span>Nenhuma alteração pendente.</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                <Check className="h-3.5 w-3.5" />
+                Todas as alterações foram salvas automaticamente.
+              </span>
             )}
           </div>
 
           <div className="flex items-center gap-2">
+            {hasUnsavedChanges && (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 transition cursor-pointer shadow-xs"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Salvar agora e fechar
+              </button>
+            )}
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+              onClick={() => void handleCloseWithFlush()}
+              disabled={saving}
+              className="rounded-xl border border-slate-300 bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer"
             >
-              Fechar
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={!hasUnsavedChanges || saving}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-xs"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? 'Salvando...' : 'Salvar alterações'}
+              Concluir
             </button>
           </div>
         </div>

@@ -23,6 +23,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Save,
   Search,
   Settings,
   ShieldCheck,
@@ -77,29 +78,37 @@ import {
 } from '../data/schedules';
 import { GridImageActions } from './GridImageActions';
 import {
+  CLIENT_SESSION_ID,
+  type WorkspaceVersionInfo,
   addCustomLocationTag,
   addGroupSigla,
   addTeacherSlot,
   deleteTeacher,
   getAdminPassword,
+  getUnsyncedLocalSummary,
   importTeachersBatch,
   isFirebaseConfigured,
   moveTeacherSlot,
   permanentlyDeleteTeacherSlot,
+  publishWorkspaceVersionToCloud,
   removeGroupSigla,
   removeLocationTag,
   removeTeacherSlot,
   resetTeacherToOriginal,
   restoreDefaultLocationTags,
+  saveAdminPreferences,
   saveTeacher,
   seedDemoTeachers,
   setCustomAdminPassword,
   setEnabledGroupSiglas,
   setTeacherSlotGroup,
   setTeacherSlotLocation,
+  subscribeAdminPreferences,
   subscribeEnabledGroupSiglas,
   subscribeGroupSiglas,
   subscribeLocationTags,
+  subscribeWorkspaceVersion,
+  syncLocalBackupToFirestore,
   updateTeacherGroups,
   updateTeacherLocations,
 } from '../services/storage';
@@ -161,16 +170,41 @@ export function AdminDashboard({
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('consolidated');
-  const [selectedViewTeacherId, setSelectedViewTeacherId] = useState<string>('');
-  const [matrixSegment, setMatrixSegment] = useState<SegmentKey>('infantil');
+  const [adminPrefsInit] = useState<{
+    activeTab?: AdminTab;
+    selectedViewTeacherId?: string;
+    matrixSegment?: SegmentKey;
+    restrictDragToOriginal?: boolean;
+    cellLabelMode?: CellLabelMode;
+    cellColorMode?: CellColorMode;
+    showFreeSpaces?: boolean;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('gradedocente_admin_prefs_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const [activeTab, setActiveTab] = useState<AdminTab>(
+    adminPrefsInit.activeTab ?? 'consolidated'
+  );
+  const [selectedViewTeacherId, setSelectedViewTeacherId] = useState<string>(
+    adminPrefsInit.selectedViewTeacherId ?? ''
+  );
+  const [matrixSegment, setMatrixSegment] = useState<SegmentKey>(
+    adminPrefsInit.matrixSegment ?? 'infantil'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [segmentFilter, setSegmentFilter] = useState<SegmentKey | 'all'>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
 
   // Tags de locais de aula (catálogo padrão + novas tags criadas pela coordenação)
   const [catalogTags, setCatalogTags] = useState<string[]>(DEFAULT_LOCATION_TAGS);
-  const [, setCustomLocationTags] = useState<string[]>([]);
+  const [customLocationTags, setCustomLocationTags] = useState<string[]>([]);
   const [editingTagsTeacherId, setEditingTagsTeacherId] = useState<string | null>(null);
   const [editingGroupsTeacherId, setEditingGroupsTeacherId] = useState<string | null>(null);
   const [cellTagTeacherId, setCellTagTeacherId] = useState<string | null>(null);
@@ -291,10 +325,172 @@ export function AdminDashboard({
   // Drag-and-drop na grade consolidada e por local
   const [matrixDrag, setMatrixDrag] = useState<MatrixDragState | null>(null);
   const [matrixDragOverKey, setMatrixDragOverKey] = useState<string | null>(null);
-  const [restrictDragToOriginal, setRestrictDragToOriginal] = useState<boolean>(true);
-  const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>('teacher');
-  const [cellColorMode, setCellColorMode] = useState<CellColorMode>('subject');
-  const [showFreeSpaces, setShowFreeSpaces] = useState<boolean>(true);
+  const [restrictDragToOriginal, setRestrictDragToOriginal] = useState<boolean>(
+    adminPrefsInit.restrictDragToOriginal ?? true
+  );
+  const [cellLabelMode, setCellLabelMode] = useState<CellLabelMode>(
+    adminPrefsInit.cellLabelMode ?? 'teacher'
+  );
+  const [cellColorMode, setCellColorMode] = useState<CellColorMode>(
+    adminPrefsInit.cellColorMode ?? 'subject'
+  );
+  const [showFreeSpaces, setShowFreeSpaces] = useState<boolean>(
+    adminPrefsInit.showFreeSpaces ?? true
+  );
+
+  const applyingCloudPrefsRef = useRef(false);
+  const prefsReadyToPushRef = useRef(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      prefsReadyToPushRef.current = true;
+    }, 600);
+    const unsub = subscribeAdminPreferences((cloudPrefs) => {
+      applyingCloudPrefsRef.current = true;
+      if (cloudPrefs.matrixSegment) setMatrixSegment(cloudPrefs.matrixSegment);
+      if (typeof cloudPrefs.restrictDragToOriginal === 'boolean') {
+        setRestrictDragToOriginal(cloudPrefs.restrictDragToOriginal);
+      }
+      if (cloudPrefs.cellLabelMode) setCellLabelMode(cloudPrefs.cellLabelMode);
+      if (cloudPrefs.cellColorMode) setCellColorMode(cloudPrefs.cellColorMode);
+      if (typeof cloudPrefs.showFreeSpaces === 'boolean') {
+        setShowFreeSpaces(cloudPrefs.showFreeSpaces);
+      }
+      window.setTimeout(() => {
+        applyingCloudPrefsRef.current = false;
+      }, 0);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'gradedocente_admin_prefs_v1',
+        JSON.stringify({
+          activeTab,
+          selectedViewTeacherId,
+          matrixSegment,
+          restrictDragToOriginal,
+          cellLabelMode,
+          cellColorMode,
+          showFreeSpaces,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    if (!isFirebaseConfigured || applyingCloudPrefsRef.current || !prefsReadyToPushRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveAdminPreferences({
+        matrixSegment,
+        restrictDragToOriginal,
+        cellLabelMode,
+        cellColorMode,
+        showFreeSpaces,
+      }).catch((err) => {
+        console.error('Erro ao salvar preferências na nuvem:', err);
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    selectedViewTeacherId,
+    matrixSegment,
+    restrictDragToOriginal,
+    cellLabelMode,
+    cellColorMode,
+    showFreeSpaces,
+  ]);
+
+  const [syncingLocalToCloud, setSyncingLocalToCloud] = useState(false);
+  const unsyncedLocalSummary = useMemo(() => {
+    if (!isFirebaseConfigured) {
+      return { unsyncedTeachers: [], localCustomTagsCount: 0, localGroupSiglasCount: 0 };
+    }
+    return getUnsyncedLocalSummary(teachers);
+  }, [teachers, syncingLocalToCloud]);
+
+  async function handleSyncLocalBackupToCloud() {
+    if (!isFirebaseConfigured || syncingLocalToCloud) return;
+    setSyncingLocalToCloud(true);
+    try {
+      const existingIds = new Set(teachers.map((t) => t.id));
+      const res = await syncLocalBackupToFirestore({ existingCloudIds: existingIds });
+      if (res.failed > 0) {
+        showToast(
+          `${res.imported} professor(es) enviados para a Nuvem (${res.failed} falharam).`
+        );
+      } else if (res.imported > 0) {
+        showToast(
+          `${res.imported} professor(es) e configurações deste navegador enviados para a Nuvem!`
+        );
+      } else {
+        showToast('Configurações locais sincronizadas com a Nuvem!');
+      }
+    } catch (err) {
+      console.error('Erro ao enviar dados locais para a nuvem:', err);
+      showToast('Erro ao enviar dados locais para a Nuvem. Verifique sua conexão.');
+    } finally {
+      setSyncingLocalToCloud(false);
+    }
+  }
+
+  const [workspaceVersion, setWorkspaceVersion] = useState<WorkspaceVersionInfo | null>(null);
+  const [savingGlobalVersion, setSavingGlobalVersion] = useState(false);
+  const lastRemoteVersionRef = useRef<number>(0);
+
+  useEffect(() => {
+    return subscribeWorkspaceVersion((info) => {
+      setWorkspaceVersion(info);
+      const isNewer =
+        lastRemoteVersionRef.current > 0 && info.version > lastRemoteVersionRef.current;
+      lastRemoteVersionRef.current = info.version;
+      if (isNewer && info.clientId && info.clientId !== CLIENT_SESSION_ID) {
+        showToast(
+          `Versão v${info.version} salva em outro navegador/conta e aplicada aqui automaticamente!`
+        );
+      }
+    });
+  }, []);
+
+  async function handleSaveGlobalVersion() {
+    if (savingGlobalVersion) return;
+    setSavingGlobalVersion(true);
+    try {
+      const next = await publishWorkspaceVersionToCloud({
+        teachers,
+        customLocationTags,
+        catalogGroupSiglas,
+        enabledGroupSiglas,
+        adminPrefs: {
+          matrixSegment,
+          restrictDragToOriginal,
+          cellLabelMode,
+          cellColorMode,
+          showFreeSpaces,
+        },
+      });
+      lastRemoteVersionRef.current = next.version;
+      setWorkspaceVersion(next);
+      showToast(
+        isFirebaseConfigured
+          ? `Versão v${next.version} salva na Nuvem e sincronizada para todas as contas e navegadores (${next.teacherCount} ${next.teacherCount === 1 ? 'professor' : 'professores'})!`
+          : `Versão v${next.version} salva neste navegador!`
+      );
+    } catch (err) {
+      console.error('Erro ao publicar versão global:', err);
+      showToast('Erro ao salvar versão na Nuvem. Verifique sua conexão.');
+    } finally {
+      setSavingGlobalVersion(false);
+    }
+  }
 
   // Modais reativos (buscam sempre o estado atualizado de `teachers`)
   const [selectedCellRef, setSelectedCellRef] = useState<{
@@ -422,7 +618,10 @@ export function AdminDashboard({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void handleSaveGlobalVersion();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
           void handleRedo();
@@ -565,27 +764,32 @@ export function AdminDashboard({
     locationName: string
   ) {
     if (!selectedCellData) return;
-    const before = cloneTeacherSnapshot(teacher);
-    const updated = await setTeacherSlotLocation(
-      teacher,
-      selectedCellData.segment,
-      selectedCellData.day,
-      selectedCellData.slot.id,
-      locationName
-    );
-    const clean = locationName.trim().replace(/\s+/g, ' ');
-    recordAdminChange(
-      clean
-        ? `Sala "${clean}" para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
-        : `Voltar sala padrão para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
-      before,
-      updated
-    );
-    showToast(
-      clean
-        ? `${teacher.name} alocado(a) em "${clean}" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
-        : `${teacher.name} voltou para o local padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
-    );
+    try {
+      const before = cloneTeacherSnapshot(teacher);
+      const updated = await setTeacherSlotLocation(
+        teacher,
+        selectedCellData.segment,
+        selectedCellData.day,
+        selectedCellData.slot.id,
+        locationName
+      );
+      const clean = locationName.trim().replace(/\s+/g, ' ');
+      recordAdminChange(
+        clean
+          ? `Sala "${clean}" para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+          : `Voltar sala padrão para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+        before,
+        updated
+      );
+      showToast(
+        clean
+          ? `${teacher.name} alocado(a) em "${clean}" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+          : `${teacher.name} voltou para o local padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+      );
+    } catch (err) {
+      console.error('Erro ao salvar local do horário:', err);
+      showToast('Erro ao salvar sala na Nuvem. Verifique sua conexão.');
+    }
   }
 
   async function handleSetSpecificSlotLocation(
@@ -597,27 +801,32 @@ export function AdminDashboard({
   ) {
     const slotLabel =
       SEGMENTS[segment].slots.find((s) => s.id === slotId)?.label ?? slotId;
-    const before = cloneTeacherSnapshot(teacher);
-    const updated = await setTeacherSlotLocation(
-      teacher,
-      segment,
-      day,
-      slotId,
-      locationName
-    );
-    const clean = locationName.trim().replace(/\s+/g, ' ');
-    recordAdminChange(
-      clean
-        ? `Sala "${clean}" para ${teacher.name} (${getDayShort(day)} ${slotLabel})`
-        : `Voltar sala padrão para ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
-      before,
-      updated
-    );
-    showToast(
-      clean
-        ? `${teacher.name} alocado(a) em "${clean}" (${getDayShort(day)} ${slotLabel}).`
-        : `${teacher.name} voltou para o local padrão (${getDayShort(day)} ${slotLabel}).`
-    );
+    try {
+      const before = cloneTeacherSnapshot(teacher);
+      const updated = await setTeacherSlotLocation(
+        teacher,
+        segment,
+        day,
+        slotId,
+        locationName
+      );
+      const clean = locationName.trim().replace(/\s+/g, ' ');
+      recordAdminChange(
+        clean
+          ? `Sala "${clean}" para ${teacher.name} (${getDayShort(day)} ${slotLabel})`
+          : `Voltar sala padrão para ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+        before,
+        updated
+      );
+      showToast(
+        clean
+          ? `${teacher.name} alocado(a) em "${clean}" (${getDayShort(day)} ${slotLabel}).`
+          : `${teacher.name} voltou para o local padrão (${getDayShort(day)} ${slotLabel}).`
+      );
+    } catch (err) {
+      console.error('Erro ao salvar local específico:', err);
+      showToast('Erro ao salvar sala na Nuvem. Verifique sua conexão.');
+    }
   }
 
   async function handleAddTeacherSlotWithLocation(
@@ -629,33 +838,38 @@ export function AdminDashboard({
   ) {
     const slotLabel =
       SEGMENTS[segment].slots.find((s) => s.id === slotId)?.label ?? slotId;
-    const before = cloneTeacherSnapshot(teacher);
-    let updated = await addTeacherSlot(teacher, segment, day, slotId);
-    const clean =
-      locationName === '__default__'
-        ? ''
-        : locationName.trim().replace(/\s+/g, ' ');
-    if (clean) {
-      updated = await setTeacherSlotLocation(
-        updated,
-        segment,
-        day,
-        slotId,
+    try {
+      const before = cloneTeacherSnapshot(teacher);
+      let updated = await addTeacherSlot(teacher, segment, day, slotId);
+      const clean =
+        locationName === '__default__'
+          ? ''
+          : locationName.trim().replace(/\s+/g, ' ');
+      if (clean) {
+        updated = await setTeacherSlotLocation(
+          updated,
+          segment,
+          day,
+          slotId,
+          clean
+        );
+      }
+      recordAdminChange(
         clean
+          ? `Alocar ${teacher.name} em "${clean}" (${getDayShort(day)} ${slotLabel})`
+          : `Alocar ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+        before,
+        updated
       );
+      showToast(
+        clean
+          ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} na sala "${clean}".`
+          : `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel}.`
+      );
+    } catch (err) {
+      console.error('Erro ao alocar horário com sala:', err);
+      showToast('Erro ao salvar horário e sala na Nuvem. Verifique sua conexão.');
     }
-    recordAdminChange(
-      clean
-        ? `Alocar ${teacher.name} em "${clean}" (${getDayShort(day)} ${slotLabel})`
-        : `Alocar ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
-      before,
-      updated
-    );
-    showToast(
-      clean
-        ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} na sala "${clean}".`
-        : `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel}.`
-    );
   }
 
   async function handleChangeTeacherLocations(
@@ -1330,16 +1544,47 @@ export function AdminDashboard({
       {/* Cabeçalho do Painel */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-indigo-600" />
-            Painel da Coordenação
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-indigo-600" />
+              Painel da Coordenação
+            </h1>
+            {workspaceVersion && (
+              <span
+                title={`Último salvamento global em ${new Date(workspaceVersion.savedAt).toLocaleString('pt-BR')}`}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+              >
+                <Cloud className="h-3 w-3 text-emerald-600" />
+                Versão v{workspaceVersion.version} sincronizada •{' '}
+                {new Date(workspaceVersion.savedAt).toLocaleTimeString('pt-BR', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
+          </div>
           <p className="text-xs sm:text-sm text-slate-500">
             Acompanhe as disponibilidades em tempo real e monte a grade da escola.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSaveGlobalVersion()}
+            disabled={savingGlobalVersion}
+            title="Salva todas as grades, salas, siglas e visualizações para todas as contas e navegadores (Ctrl+S)"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer shadow-xs"
+          >
+            <Save className="h-4 w-4" />
+            <span>
+              {savingGlobalVersion
+                ? 'Salvando versões...'
+                : workspaceVersion
+                  ? `Salvar versões (v${workspaceVersion.version})`
+                  : 'Salvar versões'}
+            </span>
+          </button>
           <input
             ref={excelInputRef}
             type="file"
@@ -1645,6 +1890,32 @@ export function AdminDashboard({
           </div>
         </div>
       </div>
+
+      {isFirebaseConfigured && unsyncedLocalSummary.unsyncedTeachers.length > 0 && (
+        <div className="rounded-2xl border border-indigo-200 bg-indigo-50/80 px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2.5 text-xs text-indigo-950">
+            <Cloud className="h-4 w-4 text-indigo-600 shrink-0" />
+            <span>
+              <strong>
+                {unsyncedLocalSummary.unsyncedTeachers.length}{' '}
+                {unsyncedLocalSummary.unsyncedTeachers.length === 1
+                  ? 'professor salvo'
+                  : 'professores salvos'}
+              </strong>{' '}
+              apenas neste navegador ainda não estão na Nuvem (necessário para aparecer em outros navegadores/emails).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSyncLocalBackupToCloud()}
+            disabled={syncingLocalToCloud}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer shadow-xs"
+          >
+            <Cloud className="h-3.5 w-3.5" />
+            {syncingLocalToCloud ? 'Enviando...' : 'Enviar para a Nuvem agora'}
+          </button>
+        </div>
+      )}
 
       {/* Faixa de alerta rápida quando houver sobreposição de professor ou conflito de sala */}
       {teachers.length > 0 &&
@@ -3501,11 +3772,26 @@ export function AdminDashboard({
               </h2>
 
               {isFirebaseConfigured ? (
-                <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
-                  Conectado ao Firebase Firestore! Todos os professores que acessarem o link
-                  publicado terão suas disponibilidades sincronizadas automaticamente em
-                  tempo real.
-                </p>
+                <div className="space-y-3">
+                  <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                    Conectado ao Firebase Firestore! Todos os professores e alterações
+                    feitas no painel são salvos automaticamente na nuvem e sincronizados
+                    entre navegadores e contas em tempo real.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncLocalBackupToCloud()}
+                    disabled={syncingLocalToCloud}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 transition cursor-pointer"
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    {syncingLocalToCloud
+                      ? 'Enviando dados locais...'
+                      : unsyncedLocalSummary.unsyncedTeachers.length > 0
+                        ? `Enviar ${unsyncedLocalSummary.unsyncedTeachers.length} cadastro(s) locais para a Nuvem`
+                        : 'Reenviar dados locais deste navegador para a Nuvem'}
+                  </button>
+                </div>
               ) : (
                 <div className="text-xs text-slate-600 space-y-2 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
                   <p>
