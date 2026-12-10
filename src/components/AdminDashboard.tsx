@@ -651,14 +651,18 @@ export function AdminDashboard({
     const clean = tagName.trim().replace(/\s+/g, ' ');
     if (!clean) return;
     const low = clean.toLowerCase();
-    const affectedCount = teachers.filter((t) =>
-      (t.locations ?? []).some((l) => l.trim().toLowerCase() === low)
+    const affectedCount = teachers.filter(
+      (t) =>
+        (t.locations ?? []).some((l) => l.trim().toLowerCase() === low) ||
+        Object.values(t.slotLocations ?? {}).some(
+          (l) => l.trim().toLowerCase() === low
+        )
     ).length;
 
     if (
       affectedCount > 0 &&
       !window.confirm(
-        `O local "${clean}" está vinculado a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja excluir este local do catálogo e desvincular desses professores?`
+        `O local "${clean}" está vinculado a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja apagar esta tag do catálogo e desvincular desses professores?`
       )
     ) {
       return;
@@ -668,7 +672,7 @@ export function AdminDashboard({
     if (locationFilter.toLowerCase() === low) {
       setLocationFilter('all');
     }
-    showToast(`Local "${clean}" excluído do catálogo.`);
+    showToast(`Local "${clean}" apagado do catálogo.`);
   }
 
   async function handleRestoreDefaultLocationTags() {
@@ -684,8 +688,33 @@ export function AdminDashboard({
   }
 
   async function handleRemoveGroupSigla(sigla: string) {
-    await removeGroupSigla(sigla);
-    showToast(`Sigla "${sigla}" removida da lista.`);
+    const clean = sigla.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    const matchesTag = (val: string) =>
+      val
+        .split(',')
+        .map((p) => p.trim().replace(/\s+/g, ' ').toLowerCase())
+        .filter(Boolean)
+        .some((p) => p === low);
+
+    const affectedCount = teachers.filter(
+      (t) =>
+        (t.groups ?? []).some(matchesTag) ||
+        Object.values(t.slotGroups ?? {}).some(matchesTag)
+    ).length;
+
+    if (
+      affectedCount > 0 &&
+      !window.confirm(
+        `A tag "${clean}" está vinculada a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja apagar esta tag do catálogo e desvincular desses professores e horários?`
+      )
+    ) {
+      return;
+    }
+
+    await removeGroupSigla(clean, teachers);
+    showToast(`Tag "${clean}" apagada do catálogo.`);
   }
 
   async function handleToggleEnabledSigla(sigla: string) {
@@ -3205,6 +3234,7 @@ export function AdminDashboard({
           onAddTeacherSlotWithLocation={handleAddTeacherSlotWithLocation}
           onChangeTeacherGroups={handleChangeTeacherGroups}
           onCreateGroupSigla={handleCreateGroupSigla}
+          onDeleteGroupSigla={handleRemoveGroupSigla}
           onOpenCellModal={(
             segment,
             day,
@@ -3657,6 +3687,7 @@ export function AdminDashboard({
                         availableSiglas={activeGroupSiglas}
                         onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
                         onCreateSigla={handleCreateGroupSigla}
+                        onDeleteCatalogSigla={handleRemoveGroupSigla}
                       />
                     </div>
                   )}
@@ -4684,6 +4715,7 @@ export function AdminDashboard({
                             availableSiglas={activeGroupSiglas}
                             onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
                             onCreateSigla={handleCreateGroupSigla}
+                            onDeleteCatalogSigla={handleRemoveGroupSigla}
                             compact
                           />
                         </div>
@@ -4707,6 +4739,7 @@ export function AdminDashboard({
                             onSelectSigla={(sigla) =>
                               handleSetCellTeacherGroupSigla(t, sigla)
                             }
+                            onDeleteCatalogSigla={handleRemoveGroupSigla}
                             compact
                           />
                         </div>
@@ -5016,6 +5049,7 @@ export function AdminDashboard({
           onCreateLocationTag={handleCreateLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}
           onCreateGroupSigla={handleCreateGroupSigla}
+          onDeleteGroupSigla={handleRemoveGroupSigla}
           onRecordHistory={recordAdminChange}
           onClose={() => setManageTeacherId(null)}
           onEditMetadata={(target) => {

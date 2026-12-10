@@ -17,6 +17,7 @@ import {
   Sun,
   Sunset,
   Tag,
+  Trash2,
   User,
   Users,
   X,
@@ -122,6 +123,7 @@ interface AdminByTeacherViewProps {
   ) => Promise<void> | void;
   onChangeTeacherGroups: (teacher: TeacherRecord, nextGroups: string[]) => Promise<void> | void;
   onCreateGroupSigla: (sigla: string) => Promise<void> | void;
+  onDeleteGroupSigla?: (sigla: string) => Promise<void> | void;
   onOpenCellModal: (
     segment: SegmentKey,
     day: DayKey,
@@ -164,6 +166,7 @@ export function AdminByTeacherView({
   onAddTeacherSlotWithLocation,
   onChangeTeacherGroups,
   onCreateGroupSigla,
+  onDeleteGroupSigla,
   onOpenCellModal,
   onOpenTeacherModal,
   onResetTeacher,
@@ -662,6 +665,7 @@ export function AdminByTeacherView({
               availableSiglas={activeGroupSiglas}
               onChangeGroups={(next) => onChangeTeacherGroups(activeTeacher, next)}
               onCreateSigla={onCreateGroupSigla}
+              onDeleteCatalogSigla={onDeleteGroupSigla}
               compact
             />
           </div>
@@ -2830,6 +2834,25 @@ export function AdminByLocationView({
                           >
                             <Edit3 className="h-3 w-3" />
                             <span>Editar nome</span>
+                          </button>
+                        )}
+                        {!group.isUnassigned && onDeleteLocationTag && (
+                          <button
+                            type="button"
+                            title={`Apagar tag do local "${group.label}"`}
+                            onClick={async () => {
+                              await onDeleteLocationTag(group.label);
+                              if (
+                                selectedLocation.toLowerCase() ===
+                                group.key.toLowerCase()
+                              ) {
+                                setSelectedLocation('all');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 hover:text-rose-800 transition cursor-pointer no-print"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Apagar</span>
                           </button>
                         )}
                       </>

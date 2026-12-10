@@ -1388,8 +1388,14 @@ export async function addGroupSigla(sigla: string): Promise<string[]> {
   return next;
 }
 
-export async function removeGroupSigla(sigla: string): Promise<string[]> {
-  const target = sigla.trim().toLowerCase();
+export async function removeGroupSigla(
+  sigla: string,
+  teachersToClean?: TeacherRecord[]
+): Promise<string[]> {
+  const clean = sigla.trim().replace(/\s+/g, ' ');
+  const target = clean.toLowerCase();
+  if (!target) return readLocalGroupSiglas();
+
   const db = getDb();
   let current = readLocalGroupSiglas();
   let currentEnabled = readLocalEnabledGroupSiglas();
@@ -1424,6 +1430,53 @@ export async function removeGroupSigla(sigla: string): Promise<string[]> {
       { merge: true }
     );
   }
+
+  if (teachersToClean && teachersToClean.length > 0) {
+    const matchesTag = (val: string) =>
+      val
+        .split(',')
+        .map((p) => p.trim().replace(/\s+/g, ' ').toLowerCase())
+        .filter(Boolean)
+        .some((p) => p === target);
+
+    const affected = teachersToClean.filter(
+      (t) =>
+        (t.groups ?? []).some(matchesTag) ||
+        Object.values(t.slotGroups ?? {}).some(matchesTag)
+    );
+
+    for (const t of affected) {
+      const remainingGroups = normalizeLocations(
+        (t.groups ?? []).filter((g) => g.trim().replace(/\s+/g, ' ').toLowerCase() !== target)
+      );
+      const nextSlotGroups = normalizeSlotGroups(t.slotGroups);
+      for (const [k, v] of Object.entries(nextSlotGroups)) {
+        const kept = v
+          .split(',')
+          .map((p) => p.trim().replace(/\s+/g, ' '))
+          .filter((p) => p && p.toLowerCase() !== target);
+        if (kept.length > 0) {
+          nextSlotGroups[k] = kept.join(', ');
+        } else {
+          delete nextSlotGroups[k];
+        }
+      }
+      await saveTeacher(
+        {
+          ...t,
+          groups: remainingGroups,
+          slotGroups: nextSlotGroups,
+          slotLocations: normalizeSlotGroups(t.slotLocations),
+          originalSegments: getOriginalSegments(t),
+          originalAvailability: getOriginalAvailability(t),
+          originalSlotGroups: t.originalSlotGroups ?? {},
+          originalSlotLocations: t.originalSlotLocations ?? {},
+        },
+        { source: 'admin' }
+      );
+    }
+  }
+
   return next;
 }
 

@@ -5,6 +5,7 @@ interface GroupSiglaPickerProps {
   selectedSigla: string;
   availableSiglas: string[];
   onSelectSigla: (sigla: string) => Promise<void> | void;
+  onDeleteCatalogSigla?: (sigla: string) => Promise<void> | void;
   compact?: boolean;
 }
 
@@ -12,6 +13,7 @@ export function GroupSiglaPicker({
   selectedSigla,
   availableSiglas,
   onSelectSigla,
+  onDeleteCatalogSigla,
   compact = false,
 }: GroupSiglaPickerProps) {
   const [customSigla, setCustomSigla] = useState('');
@@ -37,19 +39,42 @@ export function GroupSiglaPicker({
         {availableSiglas.map((sigla) => {
           const active = sigla.trim().toLowerCase() === selectedLower;
           return (
-            <button
+            <div
               key={sigla}
-              type="button"
-              onClick={() => onSelectSigla(active ? '' : sigla)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+              className={`inline-flex items-center rounded-md border text-[11px] font-bold transition ${
                 active
                   ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
                   : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800'
               }`}
             >
-              {active && <Check className="h-3 w-3 shrink-0" />}
-              <span>{sigla}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onSelectSigla(active ? '' : sigla)}
+                className={`inline-flex items-center gap-1 py-0.5 cursor-pointer ${
+                  onDeleteCatalogSigla ? 'pl-2 pr-1' : 'px-2'
+                }`}
+              >
+                {active && <Check className="h-3 w-3 shrink-0" />}
+                <span>{sigla}</span>
+              </button>
+              {onDeleteCatalogSigla && (
+                <button
+                  type="button"
+                  title={`Apagar tag "${sigla}" do catálogo`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteCatalogSigla(sigla);
+                  }}
+                  className={`mr-0.5 rounded p-0.5 transition cursor-pointer ${
+                    active
+                      ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                      : 'text-slate-400 hover:bg-rose-100 hover:text-rose-700'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
           );
         })}
 
@@ -94,6 +119,7 @@ interface TeacherGroupPickerProps {
   availableSiglas: string[];
   onChangeGroups: (nextGroups: string[]) => Promise<void> | void;
   onCreateSigla?: (sigla: string) => Promise<void> | void;
+  onDeleteCatalogSigla?: (sigla: string) => Promise<void> | void;
   compact?: boolean;
 }
 
@@ -102,6 +128,7 @@ export function TeacherGroupPicker({
   availableSiglas,
   onChangeGroups,
   onCreateSigla,
+  onDeleteCatalogSigla,
   compact = false,
 }: TeacherGroupPickerProps) {
   const [customGroup, setCustomGroup] = useState('');
@@ -150,19 +177,42 @@ export function TeacherGroupPicker({
         {allOptions.map((sigla) => {
           const active = selectedLower.has(sigla.toLowerCase());
           return (
-            <button
+            <div
               key={sigla}
-              type="button"
-              onClick={() => toggleGroup(sigla)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+              className={`inline-flex items-center rounded-md border text-[11px] font-bold transition ${
                 active
                   ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
                   : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800'
               }`}
             >
-              {active && <Check className="h-3 w-3 shrink-0" />}
-              <span>{sigla}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => toggleGroup(sigla)}
+                className={`inline-flex items-center gap-1 py-0.5 cursor-pointer ${
+                  onDeleteCatalogSigla ? 'pl-2 pr-1' : 'px-2'
+                }`}
+              >
+                {active && <Check className="h-3 w-3 shrink-0" />}
+                <span>{sigla}</span>
+              </button>
+              {onDeleteCatalogSigla && (
+                <button
+                  type="button"
+                  title={`Apagar tag "${sigla}" do catálogo`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteCatalogSigla(sigla);
+                  }}
+                  className={`mr-0.5 rounded p-0.5 transition cursor-pointer ${
+                    active
+                      ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                      : 'text-slate-400 hover:bg-rose-100 hover:text-rose-700'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
           );
         })}
 

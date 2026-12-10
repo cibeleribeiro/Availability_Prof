@@ -59,6 +59,7 @@ interface AdminTeacherScheduleModalProps {
   onCreateLocationTag: (tag: string) => Promise<void> | void;
   onDeleteLocationTag?: (tag: string) => Promise<void> | void;
   onCreateGroupSigla: (sigla: string) => Promise<void> | void;
+  onDeleteGroupSigla?: (sigla: string) => Promise<void> | void;
   onRecordHistory?: (
     label: string,
     before: TeacherRecord,
@@ -90,6 +91,7 @@ export function AdminTeacherScheduleModal({
   onCreateLocationTag,
   onDeleteLocationTag,
   onCreateGroupSigla,
+  onDeleteGroupSigla,
   onRecordHistory,
   onClose,
   onEditMetadata,
@@ -715,6 +717,7 @@ export function AdminTeacherScheduleModal({
               }
               availableSiglas={availableGroupSiglas}
               onSelectSigla={handleAssignDraftSigla}
+              onDeleteCatalogSigla={onDeleteGroupSigla}
               compact
             />
           </div>
@@ -886,6 +889,7 @@ export function AdminTeacherScheduleModal({
                   );
                 }}
                 onCreateSigla={onCreateGroupSigla}
+                onDeleteCatalogSigla={onDeleteGroupSigla}
                 compact
               />
             </div>
