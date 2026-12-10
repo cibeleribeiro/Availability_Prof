@@ -1042,6 +1042,134 @@ export async function removeLocationTag(
   return nextCustom;
 }
 
+export async function renameLocationTag(
+  oldTag: string,
+  newTag: string,
+  teachersToUpdate?: TeacherRecord[]
+): Promise<string> {
+  const oldClean = oldTag.trim().replace(/\s+/g, ' ');
+  const newClean = newTag.trim().replace(/\s+/g, ' ');
+  if (!oldClean || !newClean) return oldClean || newClean;
+
+  const oldLow = oldClean.toLowerCase();
+  const newLow = newClean.toLowerCase();
+  if (oldClean === newClean) return newClean;
+
+  const db = getDb();
+  let baseCustom = readLocalCustomTags();
+  let baseExcluded = readLocalExcludedTags();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'location_tags'));
+      const data = snap.data() as
+        | { customTags?: string[]; excludedDefaultTags?: string[] }
+        | undefined;
+      if (Array.isArray(data?.customTags)) {
+        baseCustom = normalizeLocations(data.customTags);
+      }
+      if (Array.isArray(data?.excludedDefaultTags)) {
+        baseExcluded = normalizeLocations(data.excludedDefaultTags);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  // Remove nome antigo das tags personalizadas (ou substitui se não for padrão exato)
+  let nextCustom = baseCustom.filter((t) => t.toLowerCase() !== oldLow);
+  let nextExcluded = [...baseExcluded];
+
+  const matchingOldDefault = DEFAULT_LOCATION_TAGS.find(
+    (d) => d.trim().toLowerCase() === oldLow
+  );
+  if (matchingOldDefault && newClean !== matchingOldDefault) {
+    nextExcluded = normalizeLocations([...nextExcluded, matchingOldDefault]);
+  }
+
+  const matchingNewDefault = DEFAULT_LOCATION_TAGS.find(
+    (d) => d.trim() === newClean
+  );
+  if (matchingNewDefault) {
+    nextExcluded = nextExcluded.filter(
+      (t) => t.toLowerCase() !== matchingNewDefault.toLowerCase()
+    );
+  } else {
+    const existingDefaultSameLower = DEFAULT_LOCATION_TAGS.find(
+      (d) => d.trim().toLowerCase() === newLow
+    );
+    if (existingDefaultSameLower && existingDefaultSameLower !== newClean) {
+      nextExcluded = normalizeLocations([...nextExcluded, existingDefaultSameLower]);
+    }
+    nextCustom = normalizeLocations([...nextCustom, newClean]);
+  }
+
+  writeLocalExcludedTags(nextExcluded);
+  writeLocalCustomTags(nextCustom);
+
+  if (db) {
+    await setDoc(
+      doc(db, SETTINGS_COLLECTION, 'location_tags'),
+      {
+        customTags: nextCustom,
+        excludedDefaultTags: nextExcluded,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  }
+
+  const candidates =
+    teachersToUpdate && teachersToUpdate.length > 0
+      ? teachersToUpdate
+      : readLocalTeachers();
+
+  const affected = candidates.filter(
+    (t) =>
+      (t.locations ?? []).some((loc) => loc.trim().toLowerCase() === oldLow) ||
+      Object.values(t.slotLocations ?? {}).some(
+        (loc) => loc.trim().toLowerCase() === oldLow
+      ) ||
+      Object.values(t.originalSlotLocations ?? {}).some(
+        (loc) => loc.trim().toLowerCase() === oldLow
+      )
+  );
+
+  for (const t of affected) {
+    const nextLocations = normalizeLocations(
+      (t.locations ?? []).map((loc) =>
+        loc.trim().toLowerCase() === oldLow ? newClean : loc
+      )
+    );
+    const nextSlotLocs = normalizeSlotGroups(t.slotLocations);
+    for (const [k, v] of Object.entries(nextSlotLocs)) {
+      if (v.trim().toLowerCase() === oldLow) {
+        nextSlotLocs[k] = newClean;
+      }
+    }
+    const nextOriginalSlotLocs = normalizeSlotGroups(t.originalSlotLocations);
+    for (const [k, v] of Object.entries(nextOriginalSlotLocs)) {
+      if (v.trim().toLowerCase() === oldLow) {
+        nextOriginalSlotLocs[k] = newClean;
+      }
+    }
+    await saveTeacher(
+      {
+        ...t,
+        locations: nextLocations,
+        slotLocations: nextSlotLocs,
+        slotGroups: normalizeSlotGroups(t.slotGroups),
+        originalSegments: getOriginalSegments(t),
+        originalAvailability: getOriginalAvailability(t),
+        originalSlotGroups: t.originalSlotGroups ?? {},
+        originalSlotLocations: nextOriginalSlotLocs,
+      },
+      { source: 'admin' }
+    );
+  }
+
+  return newClean;
+}
+
 export async function restoreDefaultLocationTags(): Promise<void> {
   writeLocalExcludedTags([]);
   const db = getDb();

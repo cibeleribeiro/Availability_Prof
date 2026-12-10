@@ -90,6 +90,7 @@ import {
   removeGroupSigla,
   removeLocationTag,
   removeTeacherSlot,
+  renameLocationTag,
   resetTeacherToOriginal,
   restoreDefaultLocationTags,
   saveAdminPreferences,
@@ -209,6 +210,9 @@ export function AdminDashboard({
   const [locMenuOpen, setLocMenuOpen] = useState(false);
   const locMenuRef = useRef<HTMLDivElement | null>(null);
   const [newMenuLocation, setNewMenuLocation] = useState('');
+  const [editingCatalogLoc, setEditingCatalogLoc] = useState<string | null>(null);
+  const [editingCatalogLocName, setEditingCatalogLocName] = useState('');
+  const [renamingCatalogBusy, setRenamingCatalogBusy] = useState(false);
 
   useEffect(() => {
     return subscribeLocationTags((allTags, custom) => {
@@ -613,6 +617,22 @@ export function AdminDashboard({
     if (!clean) return;
     await addCustomLocationTag(clean);
     showToast(`Local "${clean}" adicionado e disponível para uso!`);
+  }
+
+  async function handleRenameLocationTag(oldTag: string, newTag: string) {
+    const oldClean = oldTag.trim().replace(/\s+/g, ' ');
+    const newClean = newTag.trim().replace(/\s+/g, ' ');
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    try {
+      const finalName = await renameLocationTag(oldClean, newClean, teachers);
+      if (locationFilter.toLowerCase() === oldClean.toLowerCase()) {
+        setLocationFilter(finalName);
+      }
+      showToast(`Local "${oldClean}" renomeado para "${finalName}" em todo o sistema!`);
+    } catch (err) {
+      console.error('Erro ao renomear local:', err);
+      showToast('Erro ao renomear local na Nuvem. Tente novamente.');
+    }
   }
 
   async function handleRemoveLocationTag(tagName: string) {
@@ -2101,7 +2121,7 @@ export function AdminDashboard({
                         Gerenciar Locais de Aula
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        Adicione novas salas/espaços ou exclua locais não utilizados ({allAvailableLocationTags.length} ativos).
+                        Adicione novas salas/espaços, edite o nome ou exclua locais não utilizados ({allAvailableLocationTags.length} ativos).
                       </p>
                     </div>
                     <button
@@ -2125,6 +2145,53 @@ export function AdminDashboard({
                             (l) => l.trim().toLowerCase() === tag.toLowerCase()
                           )
                         ).length;
+                        if (editingCatalogLoc === `menu:${tag}`) {
+                          return (
+                            <form
+                              key={tag}
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const clean = editingCatalogLocName
+                                  .trim()
+                                  .replace(/\s+/g, ' ');
+                                if (!clean || renamingCatalogBusy) return;
+                                setRenamingCatalogBusy(true);
+                                try {
+                                  await handleRenameLocationTag(tag, clean);
+                                  setEditingCatalogLoc(null);
+                                } finally {
+                                  setRenamingCatalogBusy(false);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-indigo-400 bg-white px-2 py-0.5 shadow-xs"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingCatalogLocName}
+                                onChange={(e) => setEditingCatalogLocName(e.target.value)}
+                                aria-label={`Novo nome para ${tag}`}
+                                className="w-32 text-[11px] font-semibold text-slate-900 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={!editingCatalogLocName.trim() || renamingCatalogBusy}
+                                title="Salvar novo nome"
+                                className="rounded-full bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                              >
+                                <Check className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCatalogLoc(null)}
+                                title="Cancelar"
+                                className="rounded-full p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </form>
+                          );
+                        }
                         return (
                           <span
                             key={tag}
@@ -2139,9 +2206,20 @@ export function AdminDashboard({
                             )}
                             <button
                               type="button"
+                              title={`Editar nome de "${tag}"`}
+                              onClick={() => {
+                                setEditingCatalogLoc(`menu:${tag}`);
+                                setEditingCatalogLocName(tag);
+                              }}
+                              className="ml-0.5 rounded-full p-0.5 opacity-65 hover:opacity-100 hover:bg-white/80 hover:text-indigo-800 transition cursor-pointer"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
                               title={`Excluir local "${tag}"`}
                               onClick={() => handleRemoveLocationTag(tag)}
-                              className="ml-0.5 rounded-full p-0.5 hover:bg-rose-200/70 hover:text-rose-900 transition cursor-pointer"
+                              className="rounded-full p-0.5 opacity-65 hover:opacity-100 hover:bg-rose-200/70 hover:text-rose-900 transition cursor-pointer"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -3109,6 +3187,7 @@ export function AdminDashboard({
           onChangeRestrictDragToOriginal={setRestrictDragToOriginal}
           onMoveTeacherSlot={handleMoveTeacherSlotFromView}
           onCreateLocationTag={handleCreateLocationTag}
+          onRenameLocationTag={handleRenameLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}
           onOpenCellModal={(segment, day, slotId, preferredLocation) => {
             setCellMoveTeacherId(null);
@@ -3781,23 +3860,81 @@ export function AdminDashboard({
               </h2>
               <p className="text-xs text-slate-500">
                 Locais pré-cadastrados da escola e tags personalizadas criadas pela
-                coordenação.
+                coordenação. Clique no lápis para editar o nome de qualquer local.
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {allAvailableLocationTags.map((tag) => {
                   const theme = getLocationColorTheme(tag, allAvailableLocationTags);
+                  if (editingCatalogLoc === `card:${tag}`) {
+                    return (
+                      <form
+                        key={tag}
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = editingCatalogLocName
+                            .trim()
+                            .replace(/\s+/g, ' ');
+                          if (!clean || renamingCatalogBusy) return;
+                          setRenamingCatalogBusy(true);
+                          try {
+                            await handleRenameLocationTag(tag, clean);
+                            setEditingCatalogLoc(null);
+                          } finally {
+                            setRenamingCatalogBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-400 bg-white px-2.5 py-0.5 shadow-xs"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingCatalogLocName}
+                          onChange={(e) => setEditingCatalogLocName(e.target.value)}
+                          aria-label={`Novo nome para ${tag}`}
+                          className="w-32 text-[11px] font-semibold text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!editingCatalogLocName.trim() || renamingCatalogBusy}
+                          title="Salvar novo nome"
+                          className="rounded-full bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCatalogLoc(null)}
+                          title="Cancelar"
+                          className="rounded-full p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </form>
+                    );
+                  }
                   return (
                     <span
                       key={tag}
-                      className={`inline-flex items-center gap-1.5 rounded-full border pl-2.5 pr-1.5 py-1 text-[11px] font-semibold ${theme.badge}`}
+                      className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1.5 py-1 text-[11px] font-semibold ${theme.badge}`}
                     >
                       <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
-                      {tag}
+                      <span>{tag}</span>
+                      <button
+                        type="button"
+                        title={`Editar nome de "${tag}"`}
+                        onClick={() => {
+                          setEditingCatalogLoc(`card:${tag}`);
+                          setEditingCatalogLocName(tag);
+                        }}
+                        className="ml-0.5 rounded-full p-0.5 opacity-65 hover:opacity-100 hover:bg-white/80 hover:text-indigo-800 cursor-pointer"
+                      >
+                        <Edit3 className="h-2.5 w-2.5" />
+                      </button>
                       <button
                         type="button"
                         title={`Excluir local "${tag}" do catálogo`}
                         onClick={() => handleRemoveLocationTag(tag)}
-                        className="ml-0.5 rounded-full p-0.5 hover:bg-rose-200/70 hover:text-rose-900 cursor-pointer"
+                        className="rounded-full p-0.5 opacity-65 hover:opacity-100 hover:bg-rose-200/70 hover:text-rose-900 cursor-pointer"
                       >
                         <X className="h-2.5 w-2.5" />
                       </button>

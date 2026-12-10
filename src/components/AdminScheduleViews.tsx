@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   CalendarDays,
   Check,
+  Edit3,
   FileSpreadsheet,
   GripVertical,
   Layers,
@@ -2033,6 +2034,7 @@ interface AdminByLocationViewProps {
     toSlotId: string
   ) => Promise<void> | void;
   onCreateLocationTag?: (tag: string) => Promise<void> | void;
+  onRenameLocationTag?: (oldTag: string, newTag: string) => Promise<void> | void;
   onDeleteLocationTag?: (tag: string) => Promise<void> | void;
   onOpenCellModal: (
     segment: SegmentKey,
@@ -2060,6 +2062,7 @@ export function AdminByLocationView({
   onChangeRestrictDragToOriginal,
   onMoveTeacherSlot,
   onCreateLocationTag,
+  onRenameLocationTag,
   onDeleteLocationTag,
   onOpenCellModal,
   onSelectTeacherView,
@@ -2075,6 +2078,9 @@ export function AdminByLocationView({
   >({});
   const [onlyOccupiedRows, setOnlyOccupiedRows] = useState(true);
   const [newLocName, setNewLocName] = useState('');
+  const [editingLocKey, setEditingLocKey] = useState<string | null>(null);
+  const [editingLocValue, setEditingLocValue] = useState('');
+  const [renamingLocBusy, setRenamingLocBusy] = useState(false);
   const [locTableDrag, setLocTableDrag] = useState<LocationDragState | null>(null);
   const [locTableDragOverKey, setLocTableDragOverKey] = useState<string | null>(null);
 
@@ -2378,6 +2384,57 @@ export function AdminByLocationView({
                 }
               : getLocationColorTheme(group.label, allAvailableLocationTags);
 
+            const isEditingThisLoc =
+              !group.isUnassigned &&
+              editingLocKey?.toLowerCase() === group.key.toLowerCase();
+
+            if (isEditingThisLoc && onRenameLocationTag) {
+              return (
+                <form
+                  key={group.key}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const clean = editingLocValue.trim().replace(/\s+/g, ' ');
+                    if (!clean || renamingLocBusy) return;
+                    setRenamingLocBusy(true);
+                    try {
+                      await onRenameLocationTag(group.label, clean);
+                      if (active) setSelectedLocation(clean);
+                      setEditingLocKey(null);
+                    } finally {
+                      setRenamingLocBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-400 bg-white px-2 py-0.5 shadow-xs"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingLocValue}
+                    onChange={(e) => setEditingLocValue(e.target.value)}
+                    aria-label={`Novo nome para ${group.label}`}
+                    className="w-32 sm:w-40 text-[11px] font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!editingLocValue.trim() || renamingLocBusy}
+                    title="Salvar novo nome"
+                    className="rounded-full bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Cancelar edição"
+                    onClick={() => setEditingLocKey(null)}
+                    className="rounded-full p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </form>
+              );
+            }
+
             return (
               <div
                 key={group.key}
@@ -2393,7 +2450,7 @@ export function AdminByLocationView({
                   type="button"
                   onClick={() => setSelectedLocation(active ? 'all' : group.key)}
                   className={`inline-flex items-center gap-1.5 py-1 cursor-pointer ${
-                    !group.isUnassigned && onDeleteLocationTag
+                    !group.isUnassigned && (onDeleteLocationTag || onRenameLocationTag)
                       ? 'pl-2.5 pr-1'
                       : 'px-2.5'
                   }`}
@@ -2404,6 +2461,20 @@ export function AdminByLocationView({
                     {group.teachers.length}
                   </span>
                 </button>
+                {!group.isUnassigned && onRenameLocationTag && (
+                  <button
+                    type="button"
+                    title={`Editar nome de "${group.label}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingLocKey(group.key);
+                      setEditingLocValue(group.label);
+                    }}
+                    className="rounded-full p-0.5 opacity-60 hover:opacity-100 hover:bg-white/80 hover:text-indigo-800 transition cursor-pointer"
+                  >
+                    <Edit3 className="h-3 w-3" />
+                  </button>
+                )}
                 {!group.isUnassigned && onDeleteLocationTag && (
                   <button
                     type="button"
@@ -2561,7 +2632,71 @@ export function AdminByLocationView({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`h-3 w-3 rounded-full shrink-0 ${theme.dot}`} />
-                    <h3 className="text-sm sm:text-base font-bold">{group.label}</h3>
+                    {!group.isUnassigned &&
+                    onRenameLocationTag &&
+                    editingLocKey === `card:${group.key}` ? (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = editingLocValue.trim().replace(/\s+/g, ' ');
+                          if (!clean || renamingLocBusy) return;
+                          setRenamingLocBusy(true);
+                          try {
+                            await onRenameLocationTag(group.label, clean);
+                            if (selectedLocation.toLowerCase() === group.key.toLowerCase()) {
+                              setSelectedLocation(clean);
+                            }
+                            setEditingLocKey(null);
+                          } finally {
+                            setRenamingLocBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl border border-indigo-400 bg-white px-2.5 py-1 shadow-xs no-print"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingLocValue}
+                          onChange={(e) => setEditingLocValue(e.target.value)}
+                          aria-label={`Novo nome para ${group.label}`}
+                          className="w-40 sm:w-52 text-xs font-bold text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!editingLocValue.trim() || renamingLocBusy}
+                          title="Salvar novo nome do local"
+                          className="rounded-lg bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          Salvar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingLocKey(null)}
+                          title="Cancelar"
+                          className="rounded-lg p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <h3 className="text-sm sm:text-base font-bold">{group.label}</h3>
+                        {!group.isUnassigned && onRenameLocationTag && (
+                          <button
+                            type="button"
+                            title={`Editar nome de "${group.label}"`}
+                            onClick={() => {
+                              setEditingLocKey(`card:${group.key}`);
+                              setEditingLocValue(group.label);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-black/10 bg-white/75 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-white hover:text-indigo-700 transition cursor-pointer no-print"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            <span>Editar nome</span>
+                          </button>
+                        )}
+                      </>
+                    )}
                     <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-bold">
                       {group.teachers.length}{' '}
                       {group.teachers.length === 1 ? 'professor' : 'professores'}
