@@ -48,6 +48,7 @@ import {
   updateTeacherLocations,
 } from '../services/storage';
 import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
+import { GroupTagBadge } from './GroupTagBadge';
 import { GridImageActions } from './GridImageActions';
 import { LocationTagPicker } from './LocationTagPicker';
 
@@ -1147,11 +1148,7 @@ export function AdminTeacherScheduleModal({
                                                   draftSlotGroups[key] ||
                                                   (teacher.groups ?? []).join(', ');
                                                 if (cellSigla) {
-                                                  return (
-                                                    <span className="rounded bg-black/25 px-1.5 py-0.5 text-[10px] font-bold leading-none shrink-0">
-                                                      {cellSigla}
-                                                    </span>
-                                                  );
+                                                  return <GroupTagBadge value={cellSigla} size="xs" />;
                                                 }
                                                 return offered ? 'Ativo' : 'Coord.';
                                               })()}

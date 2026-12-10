@@ -102,6 +102,158 @@ export function getSlotGroup(
   return teacherGroups.join(', ');
 }
 
+export interface ParsedGroupTag {
+  raw: string;
+  agrupada: string;
+  grupo: string;
+  hasDash: boolean;
+}
+
+export function splitGroupTags(raw: string): string[] {
+  return String(raw ?? '')
+    .split(',')
+    .map((part) => part.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+}
+
+export function parseGroupTagParts(rawTag: string): ParsedGroupTag {
+  const clean = String(rawTag ?? '').trim().replace(/\s+/g, ' ');
+  if (!clean) {
+    return { raw: '', agrupada: '', grupo: '', hasDash: false };
+  }
+  const match = clean.match(/^(.+?)\s*[-–—]\s*(.+)$/);
+  if (match) {
+    return {
+      raw: clean,
+      agrupada: match[1].trim(),
+      grupo: match[2].trim(),
+      hasDash: true,
+    };
+  }
+  return {
+    raw: clean,
+    agrupada: clean,
+    grupo: '',
+    hasDash: false,
+  };
+}
+
+export function extractAgrupadasAndGrupos(
+  teachers: TeacherRecord[],
+  extraSiglas: string[] = []
+): { agrupadas: string[]; grupos: string[] } {
+  const agMap = new Map<string, string>();
+  const grMap = new Map<string, string>();
+
+  const registerRaw = (raw: string) => {
+    for (const tag of splitGroupTags(raw)) {
+      const parsed = parseGroupTagParts(tag);
+      if (parsed.agrupada) {
+        const key = parsed.agrupada.toLowerCase();
+        if (!agMap.has(key)) agMap.set(key, parsed.agrupada);
+      }
+      if (parsed.grupo) {
+        const key = parsed.grupo.toLowerCase();
+        if (!grMap.has(key)) grMap.set(key, parsed.grupo);
+      }
+    }
+  };
+
+  extraSiglas.forEach(registerRaw);
+  for (const t of teachers) {
+    (t.groups ?? []).forEach(registerRaw);
+    Object.values(t.slotGroups ?? {}).forEach(registerRaw);
+  }
+
+  const sortPt = (a: string, b: string) =>
+    a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
+
+  return {
+    agrupadas: Array.from(agMap.values()).sort(sortPt),
+    grupos: Array.from(grMap.values()).sort(sortPt),
+  };
+}
+
+export function rawGroupTagMatchesFilter(
+  rawGroupString: string,
+  selectedAgrupadas: string[],
+  selectedGrupos: string[]
+): boolean {
+  if (selectedAgrupadas.length === 0 && selectedGrupos.length === 0) {
+    return true;
+  }
+  const tags = splitGroupTags(rawGroupString);
+  if (tags.length === 0) return false;
+
+  const agSet = new Set(selectedAgrupadas.map((a) => a.trim().toLowerCase()));
+  const grSet = new Set(selectedGrupos.map((g) => g.trim().toLowerCase()));
+
+  return tags.some((tag) => {
+    const parsed = parseGroupTagParts(tag);
+    const agOk =
+      agSet.size === 0 ||
+      (parsed.agrupada !== '' && agSet.has(parsed.agrupada.toLowerCase()));
+    const grOk =
+      grSet.size === 0 ||
+      (parsed.grupo !== '' && grSet.has(parsed.grupo.toLowerCase()));
+    return agOk && grOk;
+  });
+}
+
+export function slotMatchesAgrupadaGrupoFilter(
+  teacher: Pick<TeacherRecord, 'slotGroups' | 'groups'>,
+  segment: SegmentKey,
+  day: DayKey,
+  slotId: string,
+  selectedAgrupadas: string[],
+  selectedGrupos: string[]
+): boolean {
+  if (selectedAgrupadas.length === 0 && selectedGrupos.length === 0) {
+    return true;
+  }
+  const slotRaw = getSlotGroup(teacher, segment, day, slotId);
+  return rawGroupTagMatchesFilter(slotRaw, selectedAgrupadas, selectedGrupos);
+}
+
+export function teacherMatchesAgrupadaGrupoFilter(
+  teacher: Pick<TeacherRecord, 'availability' | 'segments' | 'slotGroups' | 'groups'>,
+  selectedAgrupadas: string[],
+  selectedGrupos: string[]
+): boolean {
+  if (selectedAgrupadas.length === 0 && selectedGrupos.length === 0) {
+    return true;
+  }
+  let hasAnyActiveSlot = false;
+  for (const seg of SEGMENT_LIST) {
+    for (const day of DAYS) {
+      const slotIds = teacher.availability[seg.key]?.[day.key] ?? [];
+      if (slotIds.length > 0) hasAnyActiveSlot = true;
+      for (const slotId of slotIds) {
+        if (
+          slotMatchesAgrupadaGrupoFilter(
+            teacher,
+            seg.key,
+            day.key,
+            slotId,
+            selectedAgrupadas,
+            selectedGrupos
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  if (!hasAnyActiveSlot) {
+    return rawGroupTagMatchesFilter(
+      (teacher.groups ?? []).join(', '),
+      selectedAgrupadas,
+      selectedGrupos
+    );
+  }
+  return false;
+}
+
 export function getExplicitSlotLocation(
   teacher: Pick<TeacherRecord, 'slotLocations'>,
   segment: SegmentKey,

@@ -55,6 +55,7 @@ import {
   countTotalSlots,
   detectOverlaps,
   detectRoomConflicts,
+  extractAgrupadasAndGrupos,
   getAllTeacherLocations,
   getCellDisplayLabel,
   getCellOverlaps,
@@ -73,6 +74,9 @@ import {
   groupSlotsByPeriod,
   isSlotAllowedOnDay,
   isTeacherModifiedByAdmin,
+  parseGroupTagParts,
+  slotMatchesAgrupadaGrupoFilter,
+  teacherMatchesAgrupadaGrupoFilter,
   teacherSlotMatchesLocation,
 } from '../data/schedules';
 import { GridImageActions } from './GridImageActions';
@@ -133,6 +137,7 @@ import {
   teacherActsInSegment,
 } from './AdminScheduleViews';
 import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
+import { AgrupadaGrupoFilterBar, GroupTagBadge } from './GroupTagBadge';
 import { LocationTagPicker } from './LocationTagPicker';
 
 interface AdminDashboardProps {
@@ -198,6 +203,8 @@ export function AdminDashboard({
   const [searchQuery, setSearchQuery] = useState('');
   const [segmentFilter, setSegmentFilter] = useState<SegmentKey | 'all'>('all');
   const [locationFilter, setLocationFilter] = useState<string>('all');
+  const [selectedAgrupadas, setSelectedAgrupadas] = useState<string[]>([]);
+  const [selectedGrupos, setSelectedGrupos] = useState<string[]>([]);
 
   // Tags de locais de aula (catálogo padrão + novas tags criadas pela coordenação)
   const [catalogTags, setCatalogTags] = useState<string[]>(DEFAULT_LOCATION_TAGS);
@@ -321,6 +328,11 @@ export function AdminDashboard({
     );
     return allAvailableGroupSiglas.filter((s) => enabledSet.has(s.toLowerCase()));
   }, [allAvailableGroupSiglas, enabledGroupSiglas]);
+
+  const agrupadaGrupoOptions = useMemo(
+    () => extractAgrupadasAndGrupos(teachers, allAvailableGroupSiglas),
+    [teachers, allAvailableGroupSiglas]
+  );
 
   // Drag-and-drop na grade consolidada e por local
   const [matrixDrag, setMatrixDrag] = useState<MatrixDragState | null>(null);
@@ -974,6 +986,12 @@ export function AdminDashboard({
           return false;
         }
       }
+      if (
+        (selectedAgrupadas.length > 0 || selectedGrupos.length > 0) &&
+        !teacherMatchesAgrupadaGrupoFilter(t, selectedAgrupadas, selectedGrupos)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -982,7 +1000,14 @@ export function AdminDashboard({
         (t.groups ?? []).some((g) => g.toLowerCase().includes(q))
       );
     });
-  }, [teachers, matrixSegment, searchQuery, locationFilter]);
+  }, [
+    teachers,
+    matrixSegment,
+    searchQuery,
+    locationFilter,
+    selectedAgrupadas,
+    selectedGrupos,
+  ]);
 
   function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
@@ -2498,6 +2523,22 @@ export function AdminDashboard({
             </div>
           </div>
 
+          {(agrupadaGrupoOptions.agrupadas.length > 0 ||
+            agrupadaGrupoOptions.grupos.length > 0 ||
+            selectedAgrupadas.length > 0 ||
+            selectedGrupos.length > 0) && (
+            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-xs no-print">
+              <AgrupadaGrupoFilterBar
+                availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+                availableGrupos={agrupadaGrupoOptions.grupos}
+                selectedAgrupadas={selectedAgrupadas}
+                selectedGrupos={selectedGrupos}
+                onChangeSelectedAgrupadas={setSelectedAgrupadas}
+                onChangeSelectedGrupos={setSelectedGrupos}
+              />
+            </div>
+          )}
+
           <div
             data-image-capture
             className="rounded-2xl border border-slate-200 bg-white shadow-sm print-card"
@@ -2729,7 +2770,15 @@ export function AdminDashboard({
                                     matrixSegment,
                                     day.key,
                                     slot.id
-                                  ))
+                                  )) &&
+                                slotMatchesAgrupadaGrupoFilter(
+                                  t,
+                                  matrixSegment,
+                                  day.key,
+                                  slot.id,
+                                  selectedAgrupadas,
+                                  selectedGrupos
+                                )
                             );
 
                             const cellRoomConflicts =
@@ -3046,9 +3095,7 @@ export function AdminDashboard({
                                                 {displayLabel}
                                               </span>
                                               {slotGroup && (
-                                                <span className="rounded bg-slate-900 px-1 py-0.5 text-[9px] font-bold text-white leading-none shrink-0">
-                                                  {slotGroup}
-                                                </span>
+                                                <GroupTagBadge value={slotGroup} size="xs" />
                                               )}
                                               {explicitSlotLoc && (
                                                 <span className="rounded bg-white/85 border border-current/25 px-1 py-0.2 text-[8.5px] font-bold leading-none truncate max-w-[54px] shrink-0">
@@ -3141,6 +3188,12 @@ export function AdminDashboard({
           onSelectTeacherId={setSelectedViewTeacherId}
           segmentFilter={segmentFilter}
           onChangeSegmentFilter={setSegmentFilter}
+          availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+          availableGrupos={agrupadaGrupoOptions.grupos}
+          selectedAgrupadas={selectedAgrupadas}
+          selectedGrupos={selectedGrupos}
+          onChangeSelectedAgrupadas={setSelectedAgrupadas}
+          onChangeSelectedGrupos={setSelectedGrupos}
           allAvailableLocationTags={allAvailableLocationTags}
           activeGroupSiglas={activeGroupSiglas}
           cellLabelMode={cellLabelMode}
@@ -3180,6 +3233,12 @@ export function AdminDashboard({
       {activeTab === 'by_location' && (
         <AdminByLocationView
           teachers={teachers}
+          availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+          availableGrupos={agrupadaGrupoOptions.grupos}
+          selectedAgrupadas={selectedAgrupadas}
+          selectedGrupos={selectedGrupos}
+          onChangeSelectedAgrupadas={setSelectedAgrupadas}
+          onChangeSelectedGrupos={setSelectedGrupos}
           allAvailableLocationTags={allAvailableLocationTags}
           cellLabelMode={cellLabelMode}
           cellColorMode={cellColorMode}
@@ -5412,14 +5471,45 @@ export function AdminDashboard({
                   <span className="text-xs font-bold leading-tight">
                     {tipTeacher.name}
                   </span>
-                  {(hoveredTeacherTip.groupSigla ||
-                    (tipTeacher.groups ?? []).length > 0) && (
-                    <span className="rounded bg-indigo-500 px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
-                      {hoveredTeacherTip.groupSigla ||
-                        (tipTeacher.groups ?? []).join(', ')}
-                    </span>
-                  )}
                 </div>
+                {(() => {
+                  const tipGroupRaw =
+                    hoveredTeacherTip.groupSigla ||
+                    (tipTeacher.groups ?? []).join(', ');
+                  if (!tipGroupRaw) return null;
+                  const parts = tipGroupRaw
+                    .split(',')
+                    .map((s) => parseGroupTagParts(s.trim()))
+                    .filter((p) => p.agrupada || p.grupo);
+                  const ags = Array.from(
+                    new Set(parts.map((p) => p.agrupada).filter(Boolean))
+                  );
+                  const grps = Array.from(
+                    new Set(parts.map((p) => p.grupo).filter(Boolean))
+                  );
+                  return (
+                    <div className="mt-1 space-y-0.5">
+                      <GroupTagBadge value={tipGroupRaw} size="sm" />
+                      {(ags.length > 0 || grps.length > 0) && (
+                        <div className="text-[10px] text-slate-300">
+                          {ags.length > 0 && (
+                            <span>
+                              <strong className="text-slate-100">Agrupada:</strong>{' '}
+                              {ags.join(', ')}
+                            </span>
+                          )}
+                          {ags.length > 0 && grps.length > 0 && ' • '}
+                          {grps.length > 0 && (
+                            <span>
+                              <strong className="text-indigo-300">Grupo:</strong>{' '}
+                              {grps.join(', ')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {tipTeacher.subjects && (
                   <div className="mt-1">
                     <span

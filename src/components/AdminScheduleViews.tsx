@@ -49,6 +49,8 @@ import {
   groupSlotsByPeriod,
   isSlotAllowedOnDay,
   isTeacherModifiedByAdmin,
+  slotMatchesAgrupadaGrupoFilter,
+  teacherMatchesAgrupadaGrupoFilter,
   teacherSlotMatchesLocation,
 } from '../data/schedules';
 import {
@@ -57,6 +59,7 @@ import {
 } from '../services/exportUtils';
 import { GridImageActions } from './GridImageActions';
 import { TeacherGroupPicker } from './GroupSiglaPicker';
+import { AgrupadaGrupoFilterBar, GroupTagBadge } from './GroupTagBadge';
 import { LocationTagPicker } from './LocationTagPicker';
 
 interface HoverCellContext {
@@ -90,6 +93,12 @@ interface AdminByTeacherViewProps {
   onSelectTeacherId: (id: string) => void;
   segmentFilter?: SegmentKey | 'all';
   onChangeSegmentFilter?: (segment: SegmentKey | 'all') => void;
+  availableAgrupadas?: string[];
+  availableGrupos?: string[];
+  selectedAgrupadas?: string[];
+  selectedGrupos?: string[];
+  onChangeSelectedAgrupadas?: (next: string[]) => void;
+  onChangeSelectedGrupos?: (next: string[]) => void;
   allAvailableLocationTags: string[];
   activeGroupSiglas: string[];
   cellLabelMode: CellLabelMode;
@@ -138,6 +147,12 @@ export function AdminByTeacherView({
   onSelectTeacherId,
   segmentFilter: controlledSegmentFilter,
   onChangeSegmentFilter,
+  availableAgrupadas = [],
+  availableGrupos = [],
+  selectedAgrupadas: controlledAgrupadas,
+  selectedGrupos: controlledGrupos,
+  onChangeSelectedAgrupadas,
+  onChangeSelectedGrupos,
   allAvailableLocationTags,
   activeGroupSiglas,
   cellLabelMode,
@@ -168,6 +183,14 @@ export function AdminByTeacherView({
       setQuickSeg(next);
     }
   };
+
+  const [internalAgrupadas, setInternalAgrupadas] = useState<string[]>([]);
+  const [internalGrupos, setInternalGrupos] = useState<string[]>([]);
+  const activeAgrupadas = controlledAgrupadas ?? internalAgrupadas;
+  const activeGrupos = controlledGrupos ?? internalGrupos;
+  const handleAgrupadasChange = onChangeSelectedAgrupadas ?? setInternalAgrupadas;
+  const handleGruposChange = onChangeSelectedGrupos ?? setInternalGrupos;
+  const hasGroupFilter = activeAgrupadas.length > 0 || activeGrupos.length > 0;
 
   const [onlyActiveRows, setOnlyActiveRows] = useState(false);
   const [showAllSegments, setShowAllSegments] = useState(false);
@@ -202,9 +225,19 @@ export function AdminByTeacherView({
   );
 
   const filteredSortedTeachers = useMemo(() => {
-    if (activeSegmentFilter === 'all') return sortedTeachers;
-    return sortedTeachers.filter((t) => teacherActsInSegment(t, activeSegmentFilter));
-  }, [sortedTeachers, activeSegmentFilter]);
+    return sortedTeachers.filter((t) => {
+      if (activeSegmentFilter !== 'all' && !teacherActsInSegment(t, activeSegmentFilter)) {
+        return false;
+      }
+      if (
+        hasGroupFilter &&
+        !teacherMatchesAgrupadaGrupoFilter(t, activeAgrupadas, activeGrupos)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [sortedTeachers, activeSegmentFilter, hasGroupFilter, activeAgrupadas, activeGrupos]);
 
   const allRoomConflicts = useMemo(
     () => detectRoomConflicts(teachers),
@@ -256,6 +289,20 @@ export function AdminByTeacherView({
     </div>
   );
 
+  const agrupadaGrupoBar =
+    availableAgrupadas.length > 0 || availableGrupos.length > 0 || hasGroupFilter ? (
+      <div className="pb-3 border-b border-slate-100 no-print">
+        <AgrupadaGrupoFilterBar
+          availableAgrupadas={availableAgrupadas}
+          availableGrupos={availableGrupos}
+          selectedAgrupadas={activeAgrupadas}
+          selectedGrupos={activeGrupos}
+          onChangeSelectedAgrupadas={handleAgrupadasChange}
+          onChangeSelectedGrupos={handleGruposChange}
+        />
+      </div>
+    ) : null;
+
   if (sortedTeachers.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
@@ -269,14 +316,9 @@ export function AdminByTeacherView({
       <div className="space-y-4">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs space-y-3">
           {segmentFilterBar}
+          {agrupadaGrupoBar}
           <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-6 text-center text-sm text-slate-500">
-            Nenhum professor encontrado no segmento{' '}
-            <strong>
-              {activeSegmentFilter === 'all'
-                ? 'selecionado'
-                : SEGMENTS[activeSegmentFilter].name}
-            </strong>
-            . Escolha outro segmento acima.
+            Nenhum professor encontrado para os filtros selecionados. Ajuste o segmento, agrupada ou grupo acima.
           </div>
         </div>
       </div>
@@ -330,6 +372,7 @@ export function AdminByTeacherView({
       {/* Seletor do professor + filtro por segmento */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs space-y-3 print-card">
         {segmentFilterBar}
+        {agrupadaGrupoBar}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 no-print">
           <div className="flex-1 max-w-xl">
             <label
@@ -798,16 +841,28 @@ export function AdminByTeacherView({
         </div>
       ) : (
         visibleSegments.map((seg) => {
+          const slotMatchesFilter = (dayKey: DayKey, slotId: string) =>
+            (activeTeacher.availability[seg.key]?.[dayKey] ?? []).includes(slotId) &&
+            (!hasGroupFilter ||
+              slotMatchesAgrupadaGrupoFilter(
+                activeTeacher,
+                seg.key,
+                dayKey,
+                slotId,
+                activeAgrupadas,
+                activeGrupos
+              ));
+
           const slotsToRender = onlyActiveRows
-            ? seg.slots.filter((slot) =>
-                DAYS.some((d) =>
-                  (activeTeacher.availability[seg.key]?.[d.key] ?? []).includes(slot.id)
-                )
-              )
+            ? seg.slots.filter((slot) => DAYS.some((d) => slotMatchesFilter(d.key, slot.id)))
             : seg.slots;
 
           const segCount = DAYS.reduce(
-            (sum, d) => sum + (activeTeacher.availability[seg.key]?.[d.key]?.length ?? 0),
+            (sum, d) =>
+              sum +
+              (activeTeacher.availability[seg.key]?.[d.key] ?? []).filter((id) =>
+                slotMatchesFilter(d.key, id)
+              ).length,
             0
           );
           const periodGroups = groupSlotsByPeriod(slotsToRender);
@@ -939,12 +994,10 @@ export function AdminByTeacherView({
                                   );
                                 }
 
-                                const isActive = (
-                                  activeTeacher.availability[seg.key]?.[day.key] ?? []
-                                ).includes(slot.id);
-                                const wasOffered = (
-                                  origAv[seg.key]?.[day.key] ?? []
-                                ).includes(slot.id);
+                                const isActive = slotMatchesFilter(day.key, slot.id);
+                                const wasOffered =
+                                  !hasGroupFilter &&
+                                  (origAv[seg.key]?.[day.key] ?? []).includes(slot.id);
                                 const hasOverlap =
                                   isActive &&
                                   getCellOverlaps(overlaps, seg.key, day.key, slot.id)
@@ -1055,9 +1108,7 @@ export function AdminByTeacherView({
                                                   : 'Aula'}
                                               </span>
                                               {slotGroup && (
-                                                <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
-                                                  {slotGroup}
-                                                </span>
+                                                <GroupTagBadge value={slotGroup} size="sm" />
                                               )}
                                             </span>
                                             {(hasRoomConflict || hasOverlap) && (
@@ -1419,6 +1470,8 @@ function OverlaidLocationTimeline({
   cellLabelMode,
   cellColorMode,
   restrictDragToOriginal,
+  selectedAgrupadas = [],
+  selectedGrupos = [],
   onMoveTeacherSlot,
   onOpenCellModal,
   onHoverTeacher,
@@ -1431,6 +1484,8 @@ function OverlaidLocationTimeline({
   cellLabelMode: CellLabelMode;
   cellColorMode: CellColorMode;
   restrictDragToOriginal: boolean;
+  selectedAgrupadas?: string[];
+  selectedGrupos?: string[];
   onMoveTeacherSlot: (
     teacher: TeacherRecord,
     fromSegment: SegmentKey,
@@ -1473,6 +1528,18 @@ function OverlaidLocationTimeline({
             if (!teacherSlotMatchesLocation(t, locationKey, seg.key, day.key, id)) {
               continue;
             }
+            if (
+              !slotMatchesAgrupadaGrupoFilter(
+                t,
+                seg.key,
+                day.key,
+                id,
+                selectedAgrupadas,
+                selectedGrupos
+              )
+            ) {
+              continue;
+            }
             const slot = seg.slots.find((s) => s.id === id);
             if (!slot) continue;
             list.push({
@@ -1490,7 +1557,7 @@ function OverlaidLocationTimeline({
       }
     }
     return list;
-  }, [groupTeachers, locationKey]);
+  }, [groupTeachers, locationKey, selectedAgrupadas, selectedGrupos]);
 
   const { roomConflictPairs, teacherOverlapPairs } = useMemo(() => {
     let roomPairs = 0;
@@ -1996,9 +2063,7 @@ function OverlaidLocationTimeline({
                                   {displayLabel}
                                 </span>
                                 {ev.groupSigla && (
-                                  <span className="rounded bg-slate-900 px-1 py-0.5 text-[9px] font-bold text-white leading-none shrink-0">
-                                    {ev.groupSigla}
-                                  </span>
+                                  <GroupTagBadge value={ev.groupSigla} size="xs" />
                                 )}
                               </div>
                             </button>
@@ -2019,6 +2084,12 @@ function OverlaidLocationTimeline({
 
 interface AdminByLocationViewProps {
   teachers: TeacherRecord[];
+  availableAgrupadas?: string[];
+  availableGrupos?: string[];
+  selectedAgrupadas?: string[];
+  selectedGrupos?: string[];
+  onChangeSelectedAgrupadas?: (next: string[]) => void;
+  onChangeSelectedGrupos?: (next: string[]) => void;
   allAvailableLocationTags: string[];
   cellLabelMode: CellLabelMode;
   cellColorMode: CellColorMode;
@@ -2055,6 +2126,12 @@ interface AdminByLocationViewProps {
 
 export function AdminByLocationView({
   teachers,
+  availableAgrupadas = [],
+  availableGrupos = [],
+  selectedAgrupadas: controlledAgrupadas,
+  selectedGrupos: controlledGrupos,
+  onChangeSelectedAgrupadas,
+  onChangeSelectedGrupos,
   allAvailableLocationTags,
   cellLabelMode,
   cellColorMode,
@@ -2072,6 +2149,14 @@ export function AdminByLocationView({
 }: AdminByLocationViewProps) {
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
   const [segmentScope, setSegmentScope] = useState<SegmentKey | 'all'>('all');
+  const [internalAgrupadas, setInternalAgrupadas] = useState<string[]>([]);
+  const [internalGrupos, setInternalGrupos] = useState<string[]>([]);
+  const activeAgrupadas = controlledAgrupadas ?? internalAgrupadas;
+  const activeGrupos = controlledGrupos ?? internalGrupos;
+  const handleAgrupadasChange = onChangeSelectedAgrupadas ?? setInternalAgrupadas;
+  const handleGruposChange = onChangeSelectedGrupos ?? setInternalGrupos;
+  const hasGroupFilter = activeAgrupadas.length > 0 || activeGrupos.length > 0;
+
   const [overlayAllSegments, setOverlayAllSegments] = useState(false);
   const [mergedOverrideByLoc, setMergedOverrideByLoc] = useState<
     Record<string, boolean>
@@ -2111,7 +2196,17 @@ export function AdminByLocationView({
       for (const segKey of t.segments) {
         for (const day of DAYS) {
           for (const slotId of t.availability[segKey]?.[day.key] ?? []) {
-            if (teacherSlotMatchesLocation(t, locKey, segKey, day.key, slotId)) {
+            if (
+              teacherSlotMatchesLocation(t, locKey, segKey, day.key, slotId) &&
+              slotMatchesAgrupadaGrupoFilter(
+                t,
+                segKey,
+                day.key,
+                slotId,
+                activeAgrupadas,
+                activeGrupos
+              )
+            ) {
               c += 1;
             }
           }
@@ -2123,9 +2218,14 @@ export function AdminByLocationView({
     for (const tag of allAvailableLocationTags) {
       const low = tag.toLowerCase();
       const matched = teachers
-        .filter((t) =>
-          getAllTeacherLocations(t).some((l) => l.toLowerCase() === low)
-        )
+        .filter((t) => {
+          const hasLoc = getAllTeacherLocations(t).some(
+            (l) => l.toLowerCase() === low
+          );
+          if (!hasLoc) return false;
+          if (!hasGroupFilter) return true;
+          return countLocSlotsForTeacher(t, tag) > 0;
+        })
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
       const totalSlots = matched.reduce(
         (sum, t) => sum + countLocSlotsForTeacher(t, tag),
@@ -2141,11 +2241,14 @@ export function AdminByLocationView({
     }
 
     const noLocTeachers = teachers
-      .filter(
-        (t) =>
+      .filter((t) => {
+        const matchesNone =
           (t.locations ?? []).length === 0 ||
-          countLocSlotsForTeacher(t, '__none__') > 0
-      )
+          countLocSlotsForTeacher(t, '__none__') > 0;
+        if (!matchesNone) return false;
+        if (!hasGroupFilter) return true;
+        return countLocSlotsForTeacher(t, '__none__') > 0;
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     if (noLocTeachers.length > 0) {
       groups.push({
@@ -2161,10 +2264,13 @@ export function AdminByLocationView({
     }
 
     return groups;
-  }, [allAvailableLocationTags, teachers]);
+  }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos]);
 
   const displayedGroups = useMemo(() => {
     if (selectedLocation === 'all') {
+      if (hasGroupFilter) {
+        return locationGroups.filter((g) => g.totalSlots > 0);
+      }
       // Ao ver todos os locais, exibe primeiro os que possuem professores vinculados
       const active = locationGroups.filter((g) => g.teachers.length > 0);
       return active.length > 0 ? active : locationGroups;
@@ -2172,7 +2278,7 @@ export function AdminByLocationView({
     return locationGroups.filter(
       (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
     );
-  }, [locationGroups, selectedLocation]);
+  }, [locationGroups, selectedLocation, hasGroupFilter]);
 
   const segmentsToInspect = useMemo(
     () =>
@@ -2358,6 +2464,21 @@ export function AdminByLocationView({
             </button>
           </div>
         </div>
+
+        {(availableAgrupadas.length > 0 ||
+          availableGrupos.length > 0 ||
+          hasGroupFilter) && (
+          <div className="pt-2 border-t border-slate-100">
+            <AgrupadaGrupoFilterBar
+              availableAgrupadas={availableAgrupadas}
+              availableGrupos={availableGrupos}
+              selectedAgrupadas={activeAgrupadas}
+              selectedGrupos={activeGrupos}
+              onChangeSelectedAgrupadas={handleAgrupadasChange}
+              onChangeSelectedGrupos={handleGruposChange}
+            />
+          </div>
+        )}
 
         {/* Pílulas clicáveis de cada local com cor exclusiva */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
@@ -2611,7 +2732,15 @@ export function AdminByLocationView({
                       group.teachers.some(
                         (t) =>
                           (t.availability[seg.key]?.[d.key] ?? []).includes(slot.id) &&
-                          teacherSlotMatchesLocation(t, group.key, seg.key, d.key, slot.id)
+                          teacherSlotMatchesLocation(t, group.key, seg.key, d.key, slot.id) &&
+                          slotMatchesAgrupadaGrupoFilter(
+                            t,
+                            seg.key,
+                            d.key,
+                            slot.id,
+                            activeAgrupadas,
+                            activeGrupos
+                          )
                       )
                     )
                   );
@@ -2745,9 +2874,7 @@ export function AdminByLocationView({
                           >
                             <span>{t.name}</span>
                             {tGrps.length > 0 && (
-                              <span className="rounded bg-slate-900 px-1 py-0.5 text-[9px] font-bold text-white leading-none">
-                                {tGrps.join(', ')}
-                              </span>
+                              <GroupTagBadge value={tGrps.join(', ')} size="xs" />
                             )}
                             <span className="font-normal text-slate-500">
                               ({t.subjects})
@@ -2814,6 +2941,8 @@ export function AdminByLocationView({
                     cellLabelMode={cellLabelMode}
                     cellColorMode={cellColorMode}
                     restrictDragToOriginal={restrictDragToOriginal}
+                    selectedAgrupadas={activeAgrupadas}
+                    selectedGrupos={activeGrupos}
                     onMoveTeacherSlot={onMoveTeacherSlot}
                     onOpenCellModal={onOpenCellModal}
                     onHoverTeacher={onHoverTeacher}
@@ -2986,6 +3115,14 @@ export function AdminByLocationView({
                                             seg.key,
                                             day.key,
                                             slot.id
+                                          ) &&
+                                          slotMatchesAgrupadaGrupoFilter(
+                                            t,
+                                            seg.key,
+                                            day.key,
+                                            slot.id,
+                                            activeAgrupadas,
+                                            activeGrupos
                                           )
                                       );
 
@@ -3296,9 +3433,7 @@ export function AdminByLocationView({
                                                           {displayLabel}
                                                         </span>
                                                         {slotGroup && (
-                                                          <span className="rounded bg-slate-900 px-1 py-0.5 text-[9px] font-bold text-white leading-none shrink-0">
-                                                            {slotGroup}
-                                                          </span>
+                                                          <GroupTagBadge value={slotGroup} size="xs" />
                                                         )}
                                                         {tRoomConflict && (
                                                           <AlertTriangle className="h-3 w-3 text-rose-600 shrink-0" />
