@@ -23,7 +23,6 @@ import {
   Plus,
   Redo2,
   RotateCcw,
-  Save,
   Search,
   Settings,
   ShieldCheck,
@@ -78,8 +77,6 @@ import {
 } from '../data/schedules';
 import { GridImageActions } from './GridImageActions';
 import {
-  CLIENT_SESSION_ID,
-  type WorkspaceVersionInfo,
   addCustomLocationTag,
   addGroupSigla,
   addTeacherSlot,
@@ -90,7 +87,6 @@ import {
   isFirebaseConfigured,
   moveTeacherSlot,
   permanentlyDeleteTeacherSlot,
-  publishWorkspaceVersionToCloud,
   removeGroupSigla,
   removeLocationTag,
   removeTeacherSlot,
@@ -107,7 +103,6 @@ import {
   subscribeEnabledGroupSiglas,
   subscribeGroupSiglas,
   subscribeLocationTags,
-  subscribeWorkspaceVersion,
   syncLocalBackupToFirestore,
   updateTeacherGroups,
   updateTeacherLocations,
@@ -204,7 +199,7 @@ export function AdminDashboard({
 
   // Tags de locais de aula (catálogo padrão + novas tags criadas pela coordenação)
   const [catalogTags, setCatalogTags] = useState<string[]>(DEFAULT_LOCATION_TAGS);
-  const [customLocationTags, setCustomLocationTags] = useState<string[]>([]);
+  const [, setCustomLocationTags] = useState<string[]>([]);
   const [editingTagsTeacherId, setEditingTagsTeacherId] = useState<string | null>(null);
   const [editingGroupsTeacherId, setEditingGroupsTeacherId] = useState<string | null>(null);
   const [cellTagTeacherId, setCellTagTeacherId] = useState<string | null>(null);
@@ -442,56 +437,6 @@ export function AdminDashboard({
     }
   }
 
-  const [workspaceVersion, setWorkspaceVersion] = useState<WorkspaceVersionInfo | null>(null);
-  const [savingGlobalVersion, setSavingGlobalVersion] = useState(false);
-  const lastRemoteVersionRef = useRef<number>(0);
-
-  useEffect(() => {
-    return subscribeWorkspaceVersion((info) => {
-      setWorkspaceVersion(info);
-      const isNewer =
-        lastRemoteVersionRef.current > 0 && info.version > lastRemoteVersionRef.current;
-      lastRemoteVersionRef.current = info.version;
-      if (isNewer && info.clientId && info.clientId !== CLIENT_SESSION_ID) {
-        showToast(
-          `Versão v${info.version} salva em outro navegador/conta e aplicada aqui automaticamente!`
-        );
-      }
-    });
-  }, []);
-
-  async function handleSaveGlobalVersion() {
-    if (savingGlobalVersion) return;
-    setSavingGlobalVersion(true);
-    try {
-      const next = await publishWorkspaceVersionToCloud({
-        teachers,
-        customLocationTags,
-        catalogGroupSiglas,
-        enabledGroupSiglas,
-        adminPrefs: {
-          matrixSegment,
-          restrictDragToOriginal,
-          cellLabelMode,
-          cellColorMode,
-          showFreeSpaces,
-        },
-      });
-      lastRemoteVersionRef.current = next.version;
-      setWorkspaceVersion(next);
-      showToast(
-        isFirebaseConfigured
-          ? `Versão v${next.version} salva na Nuvem e sincronizada para todas as contas e navegadores (${next.teacherCount} ${next.teacherCount === 1 ? 'professor' : 'professores'})!`
-          : `Versão v${next.version} salva neste navegador!`
-      );
-    } catch (err) {
-      console.error('Erro ao publicar versão global:', err);
-      showToast('Erro ao salvar versão na Nuvem. Verifique sua conexão.');
-    } finally {
-      setSavingGlobalVersion(false);
-    }
-  }
-
   // Modais reativos (buscam sempre o estado atualizado de `teachers`)
   const [selectedCellRef, setSelectedCellRef] = useState<{
     segment: SegmentKey;
@@ -618,10 +563,7 @@ export function AdminDashboard({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void handleSaveGlobalVersion();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
           void handleRedo();
@@ -1544,47 +1486,16 @@ export function AdminDashboard({
       {/* Cabeçalho do Painel */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-indigo-600" />
-              Painel da Coordenação
-            </h1>
-            {workspaceVersion && (
-              <span
-                title={`Último salvamento global em ${new Date(workspaceVersion.savedAt).toLocaleString('pt-BR')}`}
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-              >
-                <Cloud className="h-3 w-3 text-emerald-600" />
-                Versão v{workspaceVersion.version} sincronizada •{' '}
-                {new Date(workspaceVersion.savedAt).toLocaleTimeString('pt-BR', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </span>
-            )}
-          </div>
+          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-indigo-600" />
+            Painel da Coordenação
+          </h1>
           <p className="text-xs sm:text-sm text-slate-500">
             Acompanhe as disponibilidades em tempo real e monte a grade da escola.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSaveGlobalVersion()}
-            disabled={savingGlobalVersion}
-            title="Salva todas as grades, salas, siglas e visualizações para todas as contas e navegadores (Ctrl+S)"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 transition cursor-pointer shadow-xs"
-          >
-            <Save className="h-4 w-4" />
-            <span>
-              {savingGlobalVersion
-                ? 'Salvando versões...'
-                : workspaceVersion
-                  ? `Salvar versões (v${workspaceVersion.version})`
-                  : 'Salvar versões'}
-            </span>
-          </button>
           <input
             ref={excelInputRef}
             type="file"
