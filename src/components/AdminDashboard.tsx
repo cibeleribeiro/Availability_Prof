@@ -129,6 +129,7 @@ import { AdminTeacherScheduleModal } from './AdminTeacherScheduleModal';
 import {
   AdminByLocationView,
   AdminByTeacherView,
+  teacherActsInSegment,
 } from './AdminScheduleViews';
 import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
 import { LocationTagPicker } from './LocationTagPicker';
@@ -917,7 +918,7 @@ export function AdminDashboard({
   const filteredTeachers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return teachers.filter((t) => {
-      if (segmentFilter !== 'all' && !t.segments.includes(segmentFilter)) {
+      if (segmentFilter !== 'all' && !teacherActsInSegment(t, segmentFilter)) {
         return false;
       }
       const allLocs = getAllTeacherLocations(t);
@@ -3060,6 +3061,8 @@ export function AdminDashboard({
           teachers={teachers}
           selectedTeacherId={selectedViewTeacherId}
           onSelectTeacherId={setSelectedViewTeacherId}
+          segmentFilter={segmentFilter}
+          onChangeSegmentFilter={setSegmentFilter}
           allAvailableLocationTags={allAvailableLocationTags}
           activeGroupSiglas={activeGroupSiglas}
           cellLabelMode={cellLabelMode}
@@ -3162,20 +3165,36 @@ export function AdminDashboard({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {(['all', 'infantil', 'fund1', 'fund2'] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSegmentFilter(key)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                    segmentFilter === key
-                      ? 'bg-slate-900 text-white'
-                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {key === 'all' ? 'Todos' : SEGMENTS[key].shortName}
-                </button>
-              ))}
+              {(['all', 'infantil', 'fund1', 'fund2'] as const).map((key) => {
+                const count =
+                  key === 'all'
+                    ? teachers.length
+                    : teachers.filter((t) => teacherActsInSegment(t, key)).length;
+                const isActive = segmentFilter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSegmentFilter(key)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{key === 'all' ? 'Todos' : SEGMENTS[key].name}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold leading-tight ${
+                        isActive
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
