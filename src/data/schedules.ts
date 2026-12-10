@@ -27,6 +27,7 @@ export interface SegmentConfig {
   subtitle: string;
   accentBg: string;
   accentBgHover: string;
+  accentOnBg: string;
   accentSoft: string;
   accentBorder: string;
   accentText: string;
@@ -787,12 +788,13 @@ export const SEGMENTS: Record<SegmentKey, SegmentConfig> = {
     name: 'Educação Infantil',
     shortName: 'Infantil',
     subtitle: '12 faixas manhã (08:15–11:30) + 12 faixas tarde (13:40–16:20)',
-    accentBg: 'bg-rose-600',
-    accentBgHover: 'hover:bg-rose-700',
-    accentSoft: 'bg-rose-50',
-    accentBorder: 'border-rose-200',
-    accentText: 'text-rose-700',
-    badgeClasses: 'bg-rose-100 text-rose-800 border-rose-200',
+    accentBg: 'bg-yellow-400',
+    accentBgHover: 'hover:bg-yellow-500',
+    accentOnBg: 'text-slate-950',
+    accentSoft: 'bg-yellow-50',
+    accentBorder: 'border-yellow-300',
+    accentText: 'text-amber-900',
+    badgeClasses: 'bg-yellow-100 text-amber-900 border-yellow-300',
     slots: [
       makeSlot('infantil', '08:15', '08:45', { period: 'manha' }),
       makeSlot('infantil', '08:45', '09:15', { period: 'manha' }),
@@ -825,12 +827,13 @@ export const SEGMENTS: Record<SegmentKey, SegmentConfig> = {
     name: 'Fundamental I',
     shortName: 'Fund. I',
     subtitle: '5 tempos manhã (08:10–11:50) + 6 tempos tarde (13:40–17:55)',
-    accentBg: 'bg-emerald-600',
-    accentBgHover: 'hover:bg-emerald-700',
-    accentSoft: 'bg-emerald-50',
-    accentBorder: 'border-emerald-200',
-    accentText: 'text-emerald-700',
-    badgeClasses: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    accentBg: 'bg-pink-600',
+    accentBgHover: 'hover:bg-pink-700',
+    accentOnBg: 'text-white',
+    accentSoft: 'bg-pink-50',
+    accentBorder: 'border-pink-200',
+    accentText: 'text-pink-700',
+    badgeClasses: 'bg-pink-100 text-pink-800 border-pink-200',
     slots: [
       makeSlot('fund1', '08:10', '08:50', { period: 'manha' }),
       makeSlot('fund1', '08:55', '09:35', { period: 'manha' }),
@@ -850,12 +853,13 @@ export const SEGMENTS: Record<SegmentKey, SegmentConfig> = {
     name: 'Fundamental II',
     shortName: 'Fund. II',
     subtitle: '5 tempos manhã + 2 tempos Dia de Dobra (só quarta)',
-    accentBg: 'bg-indigo-600',
-    accentBgHover: 'hover:bg-indigo-700',
-    accentSoft: 'bg-indigo-50',
-    accentBorder: 'border-indigo-200',
-    accentText: 'text-indigo-700',
-    badgeClasses: 'bg-indigo-100 text-indigo-800 border-indigo-200',
+    accentBg: 'bg-purple-600',
+    accentBgHover: 'hover:bg-purple-700',
+    accentOnBg: 'text-white',
+    accentSoft: 'bg-purple-50',
+    accentBorder: 'border-purple-200',
+    accentText: 'text-purple-700',
+    badgeClasses: 'bg-purple-100 text-purple-800 border-purple-200',
     slots: [
       makeSlot('fund2', '08:00', '08:50', { period: 'manha' }),
       makeSlot('fund2', '08:50', '09:40', { period: 'manha' }),

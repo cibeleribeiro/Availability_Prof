@@ -1099,7 +1099,7 @@ export function AdminTeacherScheduleModal({
                                               ? hasOverlap
                                                 ? 'border-amber-400 bg-amber-50 text-amber-900 ring-1 ring-amber-300'
                                                 : offered
-                                                  ? `${segment.accentBg} border-transparent text-white shadow-2xs`
+                                                  ? `${segment.accentBg} border-transparent ${segment.accentOnBg} shadow-2xs`
                                                   : 'border-sky-500 bg-sky-600 text-white shadow-2xs'
                                               : isValidMoveTarget
                                                 ? offered

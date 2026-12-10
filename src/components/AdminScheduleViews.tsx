@@ -259,9 +259,10 @@ export function AdminByTeacherView({
       </span>
       {(['all', 'infantil', 'fund1', 'fund2'] as const).map((key) => {
         const isActive = activeSegmentFilter === key;
-        const label =
-          key === 'all' ? 'Todos os segmentos' : SEGMENTS[key].name;
+        const segCfg = key === 'all' ? null : SEGMENTS[key];
+        const label = key === 'all' ? 'Todos os segmentos' : segCfg!.name;
         const count = segmentCounts[key];
+        const onBgDarkText = segCfg?.accentOnBg === 'text-slate-950';
         return (
           <button
             key={key}
@@ -269,15 +270,22 @@ export function AdminByTeacherView({
             onClick={() => setActiveSegmentFilter(key)}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
               isActive
-                ? 'bg-indigo-600 text-white shadow-2xs'
+                ? segCfg
+                  ? `${segCfg.accentBg} ${segCfg.accentOnBg} shadow-2xs`
+                  : 'bg-slate-900 text-white shadow-2xs'
                 : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
             }`}
           >
+            {segCfg && !isActive && (
+              <span className={`h-2 w-2 rounded-full shrink-0 ${segCfg.accentBg}`} />
+            )}
             <span>{label}</span>
             <span
               className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold leading-tight ${
                 isActive
-                  ? 'bg-white/20 text-white'
+                  ? onBgDarkText
+                    ? 'bg-slate-950/15 text-slate-950'
+                    : 'bg-white/20 text-white'
                   : 'bg-slate-200/80 text-slate-700'
               }`}
             >

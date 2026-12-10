@@ -2482,7 +2482,7 @@ export function AdminDashboard({
                     onClick={() => setMatrixSegment(seg.key)}
                     className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-semibold transition cursor-pointer ${
                       active
-                        ? `${seg.accentBg} text-white shadow-2xs`
+                        ? `${seg.accentBg} ${seg.accentOnBg} shadow-2xs`
                         : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
@@ -3309,6 +3309,8 @@ export function AdminDashboard({
                     ? teachers.length
                     : teachers.filter((t) => teacherActsInSegment(t, key)).length;
                 const isActive = segmentFilter === key;
+                const segCfg = key === 'all' ? null : SEGMENTS[key];
+                const darkOnBg = segCfg?.accentOnBg === 'text-slate-950';
                 return (
                   <button
                     key={key}
@@ -3316,15 +3318,22 @@ export function AdminDashboard({
                     onClick={() => setSegmentFilter(key)}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                       isActive
-                        ? 'bg-slate-900 text-white'
+                        ? segCfg
+                          ? `${segCfg.accentBg} ${segCfg.accentOnBg}`
+                          : 'bg-slate-900 text-white'
                         : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    <span>{key === 'all' ? 'Todos' : SEGMENTS[key].name}</span>
+                    {segCfg && !isActive && (
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${segCfg.accentBg}`} />
+                    )}
+                    <span>{key === 'all' ? 'Todos' : segCfg!.name}</span>
                     <span
                       className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold leading-tight ${
                         isActive
-                          ? 'bg-white/20 text-white'
+                          ? darkOnBg
+                            ? 'bg-slate-950/15 text-slate-950'
+                            : 'bg-white/20 text-white'
                           : 'bg-slate-100 text-slate-700'
                       }`}
                     >

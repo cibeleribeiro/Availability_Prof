@@ -845,7 +845,7 @@ export function TeacherPortal({
                   <span
                     className={`flex h-5 w-5 items-center justify-center rounded-md border text-xs font-bold transition ${
                       active
-                        ? `${seg.accentBg} border-transparent text-white`
+                        ? `${seg.accentBg} border-transparent ${seg.accentOnBg}`
                         : 'border-slate-300 bg-white text-transparent'
                     }`}
                   >

@@ -358,7 +358,7 @@ export function ScheduleGrid({
                               isSelected
                                 ? hasOverlap
                                   ? 'border-amber-400 bg-amber-50 text-amber-900 ring-2 ring-amber-300/80 shadow-xs'
-                                  : `${segment.accentBg} border-transparent text-white shadow-xs ${
+                                  : `${segment.accentBg} border-transparent ${segment.accentOnBg} shadow-xs ${
                                       !readOnly ? segment.accentBgHover : ''
                                     }`
                                 : `border-slate-200 bg-white text-slate-400 ${
