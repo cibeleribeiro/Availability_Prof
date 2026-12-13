@@ -101,6 +101,10 @@ interface AdminByTeacherViewProps {
   selectedGrupos?: string[];
   onChangeSelectedAgrupadas?: (next: string[]) => void;
   onChangeSelectedGrupos?: (next: string[]) => void;
+  onRenameAgrupada?: (oldAgrupada: string, newAgrupada: string) => Promise<void> | void;
+  onDeleteAgrupada?: (agrupada: string) => Promise<void> | void;
+  onRenameGrupo?: (oldGrupo: string, newGrupo: string) => Promise<void> | void;
+  onDeleteGrupo?: (grupo: string) => Promise<void> | void;
   allAvailableLocationTags: string[];
   activeGroupSiglas: string[];
   cellLabelMode: CellLabelMode;
@@ -158,6 +162,10 @@ export function AdminByTeacherView({
   selectedGrupos: controlledGrupos,
   onChangeSelectedAgrupadas,
   onChangeSelectedGrupos,
+  onRenameAgrupada,
+  onDeleteAgrupada,
+  onRenameGrupo,
+  onDeleteGrupo,
   allAvailableLocationTags,
   activeGroupSiglas,
   cellLabelMode,
@@ -315,6 +323,10 @@ export function AdminByTeacherView({
           selectedGrupos={activeGrupos}
           onChangeSelectedAgrupadas={handleAgrupadasChange}
           onChangeSelectedGrupos={handleGruposChange}
+          onRenameAgrupada={onRenameAgrupada}
+          onDeleteAgrupada={onDeleteAgrupada}
+          onRenameGrupo={onRenameGrupo}
+          onDeleteGrupo={onDeleteGrupo}
         />
       </div>
     ) : null;
@@ -2148,6 +2160,10 @@ interface AdminByLocationViewProps {
   selectedGrupos?: string[];
   onChangeSelectedAgrupadas?: (next: string[]) => void;
   onChangeSelectedGrupos?: (next: string[]) => void;
+  onRenameAgrupada?: (oldAgrupada: string, newAgrupada: string) => Promise<void> | void;
+  onDeleteAgrupada?: (agrupada: string) => Promise<void> | void;
+  onRenameGrupo?: (oldGrupo: string, newGrupo: string) => Promise<void> | void;
+  onDeleteGrupo?: (grupo: string) => Promise<void> | void;
   allAvailableLocationTags: string[];
   cellLabelMode: CellLabelMode;
   cellColorMode: CellColorMode;
@@ -2190,6 +2206,10 @@ export function AdminByLocationView({
   selectedGrupos: controlledGrupos,
   onChangeSelectedAgrupadas,
   onChangeSelectedGrupos,
+  onRenameAgrupada,
+  onDeleteAgrupada,
+  onRenameGrupo,
+  onDeleteGrupo,
   allAvailableLocationTags,
   cellLabelMode,
   cellColorMode,
@@ -2534,6 +2554,10 @@ export function AdminByLocationView({
               selectedGrupos={activeGrupos}
               onChangeSelectedAgrupadas={handleAgrupadasChange}
               onChangeSelectedGrupos={handleGruposChange}
+              onRenameAgrupada={onRenameAgrupada}
+              onDeleteAgrupada={onDeleteAgrupada}
+              onRenameGrupo={onRenameGrupo}
+              onDeleteGrupo={onDeleteGrupo}
             />
           </div>
         )}

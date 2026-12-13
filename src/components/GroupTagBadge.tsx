@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Filter, Layers, Tag, X } from 'lucide-react';
+import { Check, ChevronDown, Edit3, Filter, Layers, Tag, X } from 'lucide-react';
 import { parseGroupTagParts, splitGroupTags } from '../data/schedules';
 
 interface GroupTagBadgeProps {
@@ -60,6 +60,10 @@ interface AgrupadaGrupoFilterBarProps {
   selectedGrupos: string[];
   onChangeSelectedAgrupadas: (next: string[]) => void;
   onChangeSelectedGrupos: (next: string[]) => void;
+  onRenameAgrupada?: (oldAgrupada: string, newAgrupada: string) => Promise<void> | void;
+  onDeleteAgrupada?: (agrupada: string) => Promise<void> | void;
+  onRenameGrupo?: (oldGrupo: string, newGrupo: string) => Promise<void> | void;
+  onDeleteGrupo?: (grupo: string) => Promise<void> | void;
   compact?: boolean;
 }
 
@@ -70,9 +74,17 @@ export function AgrupadaGrupoFilterBar({
   selectedGrupos,
   onChangeSelectedAgrupadas,
   onChangeSelectedGrupos,
+  onRenameAgrupada,
+  onDeleteAgrupada,
+  onRenameGrupo,
+  onDeleteGrupo,
   compact = false,
 }: AgrupadaGrupoFilterBarProps) {
   const [openMenu, setOpenMenu] = useState<'agrupada' | 'grupo' | null>(null);
+  const [editingKind, setEditingKind] = useState<'agrupada' | 'grupo' | null>(null);
+  const [editingOriginal, setEditingOriginal] = useState('');
+  const [editingValue, setEditingValue] = useState('');
+  const [busyEdit, setBusyEdit] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -80,10 +92,14 @@ export function AgrupadaGrupoFilterBar({
     const onPointerDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpenMenu(null);
+        setEditingKind(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+      if (e.key === 'Escape') {
+        setOpenMenu(null);
+        setEditingKind(null);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -123,7 +139,10 @@ export function AgrupadaGrupoFilterBar({
       <div className="relative">
         <button
           type="button"
-          onClick={() => setOpenMenu((m) => (m === 'agrupada' ? null : 'agrupada'))}
+          onClick={() => {
+            setEditingKind(null);
+            setOpenMenu((m) => (m === 'agrupada' ? null : 'agrupada'));
+          }}
           aria-expanded={openMenu === 'agrupada'}
           className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
             selectedAgrupadas.length > 0
@@ -145,7 +164,7 @@ export function AgrupadaGrupoFilterBar({
         </button>
 
         {openMenu === 'agrupada' && (
-          <div className="absolute left-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-40 space-y-2">
+          <div className="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-40 space-y-2">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
               <span className="text-xs font-bold text-slate-900">
                 Selecionar Agrupada(s)
@@ -170,22 +189,113 @@ export function AgrupadaGrupoFilterBar({
                   const checked = selectedAgrupadas.some(
                     (s) => s.toLowerCase() === ag.toLowerCase()
                   );
+                  if (
+                    editingKind === 'agrupada' &&
+                    editingOriginal === ag &&
+                    onRenameAgrupada
+                  ) {
+                    return (
+                      <form
+                        key={ag}
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = editingValue.trim().replace(/\s+/g, ' ');
+                          if (!clean || busyEdit) return;
+                          setBusyEdit(true);
+                          try {
+                            await onRenameAgrupada(ag, clean);
+                            setEditingKind(null);
+                          } finally {
+                            setBusyEdit(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 shadow-2xs"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          aria-label={`Novo nome para agrupada ${ag}`}
+                          className="w-24 text-[11px] font-bold text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!editingValue.trim() || busyEdit}
+                          title="Salvar agrupada"
+                          className="rounded bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Cancelar edição"
+                          onClick={() => setEditingKind(null)}
+                          className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </form>
+                    );
+                  }
                   return (
-                    <button
+                    <div
                       key={ag}
-                      type="button"
-                      onClick={() =>
-                        toggleItem(ag, selectedAgrupadas, onChangeSelectedAgrupadas)
-                      }
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                      className={`inline-flex items-center rounded-lg border text-[11px] font-bold transition ${
                         checked
                           ? 'border-slate-900 bg-slate-900 text-white'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      {checked && <Check className="h-3 w-3 shrink-0" />}
-                      <span>{ag}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleItem(ag, selectedAgrupadas, onChangeSelectedAgrupadas)
+                        }
+                        className={`inline-flex items-center gap-1 py-1 cursor-pointer ${
+                          onRenameAgrupada || onDeleteAgrupada ? 'pl-2 pr-1' : 'px-2'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3 shrink-0" />}
+                        <span>{ag}</span>
+                      </button>
+                      {onRenameAgrupada && (
+                        <button
+                          type="button"
+                          title={`Editar agrupada "${ag}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingKind('agrupada');
+                            setEditingOriginal(ag);
+                            setEditingValue(ag);
+                          }}
+                          className={`rounded p-0.5 transition cursor-pointer ${
+                            checked
+                              ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                              : 'text-slate-400 hover:bg-indigo-100 hover:text-indigo-700'
+                          }`}
+                        >
+                          <Edit3 className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                      {onDeleteAgrupada && (
+                        <button
+                          type="button"
+                          title={`Deletar agrupada "${ag}"`}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await onDeleteAgrupada(ag);
+                          }}
+                          className={`mr-0.5 rounded p-0.5 transition cursor-pointer ${
+                            checked
+                              ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                              : 'text-slate-400 hover:bg-rose-100 hover:text-rose-700'
+                          }`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -198,7 +308,10 @@ export function AgrupadaGrupoFilterBar({
       <div className="relative">
         <button
           type="button"
-          onClick={() => setOpenMenu((m) => (m === 'grupo' ? null : 'grupo'))}
+          onClick={() => {
+            setEditingKind(null);
+            setOpenMenu((m) => (m === 'grupo' ? null : 'grupo'));
+          }}
           aria-expanded={openMenu === 'grupo'}
           className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
             selectedGrupos.length > 0
@@ -220,7 +333,7 @@ export function AgrupadaGrupoFilterBar({
         </button>
 
         {openMenu === 'grupo' && (
-          <div className="absolute left-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-40 space-y-2">
+          <div className="absolute left-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white p-3 shadow-xl z-40 space-y-2">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
               <span className="text-xs font-bold text-slate-900">
                 Selecionar Grupo(s)
@@ -245,22 +358,113 @@ export function AgrupadaGrupoFilterBar({
                   const checked = selectedGrupos.some(
                     (s) => s.toLowerCase() === gr.toLowerCase()
                   );
+                  if (
+                    editingKind === 'grupo' &&
+                    editingOriginal === gr &&
+                    onRenameGrupo
+                  ) {
+                    return (
+                      <form
+                        key={gr}
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const clean = editingValue.trim().replace(/\s+/g, ' ');
+                          if (!clean || busyEdit) return;
+                          setBusyEdit(true);
+                          try {
+                            await onRenameGrupo(gr, clean);
+                            setEditingKind(null);
+                          } finally {
+                            setBusyEdit(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-white px-1.5 py-0.5 shadow-2xs"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          aria-label={`Novo nome para grupo ${gr}`}
+                          className="w-24 text-[11px] font-bold text-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!editingValue.trim() || busyEdit}
+                          title="Salvar grupo"
+                          className="rounded bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Cancelar edição"
+                          onClick={() => setEditingKind(null)}
+                          className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </form>
+                    );
+                  }
                   return (
-                    <button
+                    <div
                       key={gr}
-                      type="button"
-                      onClick={() =>
-                        toggleItem(gr, selectedGrupos, onChangeSelectedGrupos)
-                      }
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                      className={`inline-flex items-center rounded-lg border text-[11px] font-bold transition ${
                         checked
                           ? 'border-indigo-600 bg-indigo-600 text-white'
                           : 'border-slate-200 bg-indigo-50/50 text-indigo-900 hover:bg-indigo-100'
                       }`}
                     >
-                      {checked && <Check className="h-3 w-3 shrink-0" />}
-                      <span>{gr}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleItem(gr, selectedGrupos, onChangeSelectedGrupos)
+                        }
+                        className={`inline-flex items-center gap-1 py-1 cursor-pointer ${
+                          onRenameGrupo || onDeleteGrupo ? 'pl-2 pr-1' : 'px-2'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3 shrink-0" />}
+                        <span>{gr}</span>
+                      </button>
+                      {onRenameGrupo && (
+                        <button
+                          type="button"
+                          title={`Editar grupo "${gr}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingKind('grupo');
+                            setEditingOriginal(gr);
+                            setEditingValue(gr);
+                          }}
+                          className={`rounded p-0.5 transition cursor-pointer ${
+                            checked
+                              ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                              : 'text-indigo-400 hover:bg-indigo-200/70 hover:text-indigo-800'
+                          }`}
+                        >
+                          <Edit3 className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                      {onDeleteGrupo && (
+                        <button
+                          type="button"
+                          title={`Deletar grupo "${gr}"`}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await onDeleteGrupo(gr);
+                          }}
+                          className={`mr-0.5 rounded p-0.5 transition cursor-pointer ${
+                            checked
+                              ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                              : 'text-indigo-400 hover:bg-rose-100 hover:text-rose-700'
+                          }`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

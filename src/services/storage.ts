@@ -27,6 +27,10 @@ import {
   makeSlotGroupKey,
   normalizeAvailability,
   normalizeSlotGroups,
+  parseGroupTagParts,
+  replaceAgrupadaInTag,
+  replaceGrupoInTag,
+  splitGroupTags,
 } from '../data/schedules';
 
 const LOCAL_STORAGE_KEY = 'gradedocente_teachers_v1';
@@ -1613,6 +1617,180 @@ export async function renameGroupSigla(
   }
 
   return newClean;
+}
+
+async function transformGroupCatalogAndTeachers(
+  transformSingleTag: (tag: string) => string | null,
+  teachersToUpdate?: TeacherRecord[]
+): Promise<string[]> {
+  const db = getDb();
+  let current = readLocalGroupSiglas();
+  let currentEnabled = readLocalEnabledGroupSiglas();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'group_siglas'));
+      const data = snap.data() as
+        | { siglas?: string[]; enabledSiglas?: string[] }
+        | undefined;
+      if (Array.isArray(data?.siglas)) {
+        current = normalizeLocations(data.siglas);
+      }
+      if (Array.isArray(data?.enabledSiglas)) {
+        currentEnabled = normalizeLocations(data.enabledSiglas);
+      } else if (Array.isArray(data?.siglas)) {
+        currentEnabled = normalizeLocations(data.siglas);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  const transformList = (list: string[]) =>
+    normalizeLocations(
+      list
+        .map((item) => transformSingleTag(item))
+        .filter((item): item is string => Boolean(item && item.trim()))
+    );
+
+  const next = transformList(current);
+  const nextEnabled = transformList(currentEnabled);
+  writeLocalGroupSiglas(next);
+  writeLocalEnabledGroupSiglas(nextEnabled);
+
+  if (db) {
+    await setDoc(
+      doc(db, SETTINGS_COLLECTION, 'group_siglas'),
+      { siglas: next, enabledSiglas: nextEnabled, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+  }
+
+  const candidates =
+    teachersToUpdate && teachersToUpdate.length > 0
+      ? teachersToUpdate
+      : readLocalTeachers();
+
+  const transformSlotValue = (rawVal: string): { changed: boolean; nextVal: string } => {
+    const tags = splitGroupTags(rawVal);
+    if (tags.length === 0) return { changed: false, nextVal: '' };
+    const mapped = tags
+      .map((tag) => transformSingleTag(tag))
+      .filter((item): item is string => Boolean(item && item.trim()));
+    const deduped = normalizeLocations(mapped);
+    const nextVal = deduped.join(', ');
+    return {
+      changed: nextVal !== tags.join(', '),
+      nextVal,
+    };
+  };
+
+  for (const t of candidates) {
+    const prevGroups = normalizeLocations(t.groups ?? []);
+    const nextGroups = transformList(prevGroups);
+    const groupsChanged =
+      prevGroups.length !== nextGroups.length ||
+      prevGroups.some((g, idx) => g !== nextGroups[idx]);
+
+    let slotGroupsChanged = false;
+    const nextSlotGroups = normalizeSlotGroups(t.slotGroups);
+    for (const [k, v] of Object.entries(nextSlotGroups)) {
+      const res = transformSlotValue(v);
+      if (res.changed) {
+        slotGroupsChanged = true;
+        if (res.nextVal) {
+          nextSlotGroups[k] = res.nextVal;
+        } else {
+          delete nextSlotGroups[k];
+        }
+      }
+    }
+
+    let origSlotGroupsChanged = false;
+    const nextOrigSlotGroups = normalizeSlotGroups(t.originalSlotGroups);
+    for (const [k, v] of Object.entries(nextOrigSlotGroups)) {
+      const res = transformSlotValue(v);
+      if (res.changed) {
+        origSlotGroupsChanged = true;
+        if (res.nextVal) {
+          nextOrigSlotGroups[k] = res.nextVal;
+        } else {
+          delete nextOrigSlotGroups[k];
+        }
+      }
+    }
+
+    if (!groupsChanged && !slotGroupsChanged && !origSlotGroupsChanged) continue;
+
+    await saveTeacher(
+      {
+        ...t,
+        groups: nextGroups,
+        slotGroups: nextSlotGroups,
+        slotLocations: normalizeSlotGroups(t.slotLocations),
+        originalSegments: getOriginalSegments(t),
+        originalAvailability: getOriginalAvailability(t),
+        originalSlotGroups: nextOrigSlotGroups,
+        originalSlotLocations: normalizeSlotGroups(t.originalSlotLocations),
+      },
+      { source: 'admin' }
+    );
+  }
+
+  return next;
+}
+
+export async function renameAgrupada(
+  oldAgrupada: string,
+  newAgrupada: string,
+  teachersToUpdate?: TeacherRecord[]
+): Promise<string> {
+  const oldClean = oldAgrupada.trim().replace(/\s+/g, ' ');
+  const newClean = newAgrupada.trim().replace(/\s+/g, ' ');
+  if (!oldClean || !newClean || oldClean === newClean) return oldClean || newClean;
+  await transformGroupCatalogAndTeachers(
+    (tag) => replaceAgrupadaInTag(tag, oldClean, newClean),
+    teachersToUpdate
+  );
+  return newClean;
+}
+
+export async function removeAgrupada(
+  agrupada: string,
+  teachersToClean?: TeacherRecord[]
+): Promise<string[]> {
+  const target = agrupada.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!target) return readLocalGroupSiglas();
+  return transformGroupCatalogAndTeachers((tag) => {
+    const parsed = parseGroupTagParts(tag);
+    return parsed.agrupada.toLowerCase() === target ? null : tag;
+  }, teachersToClean);
+}
+
+export async function renameGrupo(
+  oldGrupo: string,
+  newGrupo: string,
+  teachersToUpdate?: TeacherRecord[]
+): Promise<string> {
+  const oldClean = oldGrupo.trim().replace(/\s+/g, ' ');
+  const newClean = newGrupo.trim().replace(/\s+/g, ' ');
+  if (!oldClean || !newClean || oldClean === newClean) return oldClean || newClean;
+  await transformGroupCatalogAndTeachers(
+    (tag) => replaceGrupoInTag(tag, oldClean, newClean),
+    teachersToUpdate
+  );
+  return newClean;
+}
+
+export async function removeGrupo(
+  grupo: string,
+  teachersToClean?: TeacherRecord[]
+): Promise<string[]> {
+  const target = grupo.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!target) return readLocalGroupSiglas();
+  return transformGroupCatalogAndTeachers((tag) => {
+    const parsed = parseGroupTagParts(tag);
+    return parsed.grupo.toLowerCase() === target ? null : tag;
+  }, teachersToClean);
 }
 
 export interface CloudAdminPreferences {

@@ -139,6 +139,42 @@ export function parseGroupTagParts(rawTag: string): ParsedGroupTag {
   };
 }
 
+export function replaceAgrupadaInTag(
+  rawTag: string,
+  oldAgrupada: string,
+  newAgrupada: string
+): string {
+  const clean = String(rawTag ?? '').trim().replace(/\s+/g, ' ');
+  const oldClean = oldAgrupada.trim().replace(/\s+/g, ' ').toLowerCase();
+  const newClean = newAgrupada.trim().replace(/\s+/g, ' ');
+  if (!clean || !oldClean || !newClean) return clean;
+  const parsed = parseGroupTagParts(clean);
+  if (parsed.agrupada.toLowerCase() !== oldClean) return clean;
+  const match = clean.match(/^(.+?)(\s*[-–—]\s*)(.+)$/);
+  if (match) {
+    return `${newClean}${match[2]}${match[3].trim()}`;
+  }
+  return newClean;
+}
+
+export function replaceGrupoInTag(
+  rawTag: string,
+  oldGrupo: string,
+  newGrupo: string
+): string {
+  const clean = String(rawTag ?? '').trim().replace(/\s+/g, ' ');
+  const oldClean = oldGrupo.trim().replace(/\s+/g, ' ').toLowerCase();
+  const newClean = newGrupo.trim().replace(/\s+/g, ' ');
+  if (!clean || !oldClean || !newClean) return clean;
+  const parsed = parseGroupTagParts(clean);
+  if (!parsed.hasDash || parsed.grupo.toLowerCase() !== oldClean) return clean;
+  const match = clean.match(/^(.+?)(\s*[-–—]\s*)(.+)$/);
+  if (match) {
+    return `${match[1].trim()}${match[2]}${newClean}`;
+  }
+  return clean;
+}
+
 export function extractAgrupadasAndGrupos(
   teachers: TeacherRecord[],
   extraSiglas: string[] = []

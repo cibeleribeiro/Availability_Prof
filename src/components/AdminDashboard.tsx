@@ -92,10 +92,14 @@ import {
   isFirebaseConfigured,
   moveTeacherSlot,
   permanentlyDeleteTeacherSlot,
+  removeAgrupada,
   removeGroupSigla,
+  removeGrupo,
   removeLocationTag,
   removeTeacherSlot,
+  renameAgrupada,
   renameGroupSigla,
+  renameGrupo,
   renameLocationTag,
   resetTeacherToOriginal,
   restoreDefaultLocationTags,
@@ -733,6 +737,116 @@ export function AdminDashboard({
 
     await removeGroupSigla(clean, teachers);
     showToast(`Tag "${clean}" apagada do catálogo.`);
+  }
+
+  async function handleRenameAgrupada(oldAg: string, newAg: string) {
+    const oldClean = oldAg.trim().replace(/\s+/g, ' ');
+    const newClean = newAg.trim().replace(/\s+/g, ' ');
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    try {
+      const finalName = await renameAgrupada(oldClean, newClean, teachers);
+      setSelectedAgrupadas((prev) =>
+        Array.from(
+          new Set(
+            prev.map((x) =>
+              x.trim().toLowerCase() === oldClean.toLowerCase() ? finalName : x
+            )
+          )
+        )
+      );
+      showToast(`Agrupada "${oldClean}" alterada para "${finalName}" em todo o sistema!`);
+    } catch (err) {
+      console.error('Erro ao editar agrupada:', err);
+      showToast('Erro ao editar agrupada na Nuvem. Tente novamente.');
+    }
+  }
+
+  async function handleDeleteAgrupada(agrupada: string) {
+    const clean = agrupada.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    const matchesAg = (raw: string) =>
+      raw
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .some((tag) => parseGroupTagParts(tag).agrupada.toLowerCase() === low);
+
+    const affectedCount = teachers.filter(
+      (t) =>
+        (t.groups ?? []).some(matchesAg) ||
+        Object.values(t.slotGroups ?? {}).some(matchesAg)
+    ).length;
+
+    if (
+      affectedCount > 0 &&
+      !window.confirm(
+        `A agrupada "${clean}" está vinculada a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja apagar esta agrupada (e suas tags vinculadas) do catálogo e desvincular desses professores e horários?`
+      )
+    ) {
+      return;
+    }
+
+    await removeAgrupada(clean, teachers);
+    setSelectedAgrupadas((prev) =>
+      prev.filter((x) => x.trim().toLowerCase() !== low)
+    );
+    showToast(`Agrupada "${clean}" apagada do sistema.`);
+  }
+
+  async function handleRenameGrupo(oldGr: string, newGr: string) {
+    const oldClean = oldGr.trim().replace(/\s+/g, ' ');
+    const newClean = newGr.trim().replace(/\s+/g, ' ');
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    try {
+      const finalName = await renameGrupo(oldClean, newClean, teachers);
+      setSelectedGrupos((prev) =>
+        Array.from(
+          new Set(
+            prev.map((x) =>
+              x.trim().toLowerCase() === oldClean.toLowerCase() ? finalName : x
+            )
+          )
+        )
+      );
+      showToast(`Grupo "${oldClean}" alterado para "${finalName}" em todo o sistema!`);
+    } catch (err) {
+      console.error('Erro ao editar grupo:', err);
+      showToast('Erro ao editar grupo na Nuvem. Tente novamente.');
+    }
+  }
+
+  async function handleDeleteGrupo(grupo: string) {
+    const clean = grupo.trim().replace(/\s+/g, ' ');
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    const matchesGr = (raw: string) =>
+      raw
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .some((tag) => parseGroupTagParts(tag).grupo.toLowerCase() === low);
+
+    const affectedCount = teachers.filter(
+      (t) =>
+        (t.groups ?? []).some(matchesGr) ||
+        Object.values(t.slotGroups ?? {}).some(matchesGr)
+    ).length;
+
+    if (
+      affectedCount > 0 &&
+      !window.confirm(
+        `O grupo "${clean}" está vinculado a ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'}.\n\nDeseja apagar este grupo e remover as tags vinculadas a ele?`
+      )
+    ) {
+      return;
+    }
+
+    await removeGrupo(clean, teachers);
+    setSelectedGrupos((prev) =>
+      prev.filter((x) => x.trim().toLowerCase() !== low)
+    );
+    showToast(`Grupo "${clean}" apagado do sistema.`);
   }
 
   async function handleToggleEnabledSigla(sigla: string) {
@@ -2576,6 +2690,173 @@ export function AdminDashboard({
                   </p>
                 )}
 
+                {(agrupadaGrupoOptions.agrupadas.length > 0 ||
+                  agrupadaGrupoOptions.grupos.length > 0) && (
+                  <div className="border-t border-slate-100 pt-2.5 space-y-2 max-h-40 overflow-y-auto">
+                    {agrupadaGrupoOptions.agrupadas.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Agrupadas ({agrupadaGrupoOptions.agrupadas.length}) — editar ou apagar:
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {agrupadaGrupoOptions.agrupadas.map((ag) =>
+                            editingCatalogSigla === `ag:${ag}` ? (
+                              <form
+                                key={`ag-${ag}`}
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  const clean = editingCatalogSiglaName
+                                    .trim()
+                                    .replace(/\s+/g, ' ');
+                                  if (!clean || renamingSiglaBusy) return;
+                                  setRenamingSiglaBusy(true);
+                                  try {
+                                    await handleRenameAgrupada(ag, clean);
+                                    setEditingCatalogSigla(null);
+                                  } finally {
+                                    setRenamingSiglaBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-indigo-400 bg-white px-1.5 py-0.5"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingCatalogSiglaName}
+                                  onChange={(e) => setEditingCatalogSiglaName(e.target.value)}
+                                  aria-label={`Novo nome para agrupada ${ag}`}
+                                  className="w-20 text-[11px] font-bold text-slate-900 focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!editingCatalogSiglaName.trim() || renamingSiglaBusy}
+                                  className="rounded bg-indigo-600 p-0.5 text-white cursor-pointer"
+                                >
+                                  <Check className="h-2.5 w-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCatalogSigla(null)}
+                                  className="rounded p-0.5 text-slate-500 cursor-pointer"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </form>
+                            ) : (
+                              <span
+                                key={`ag-${ag}`}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-100 pl-2 pr-1 py-0.5 text-[11px] font-bold text-slate-800"
+                              >
+                                <span>{ag}</span>
+                                <button
+                                  type="button"
+                                  title={`Editar agrupada "${ag}"`}
+                                  onClick={() => {
+                                    setEditingCatalogSigla(`ag:${ag}`);
+                                    setEditingCatalogSiglaName(ag);
+                                  }}
+                                  className="rounded p-0.5 text-slate-400 hover:text-indigo-700 cursor-pointer"
+                                >
+                                  <Edit3 className="h-2.5 w-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Deletar agrupada "${ag}"`}
+                                  onClick={() => handleDeleteAgrupada(ag)}
+                                  className="rounded p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {agrupadaGrupoOptions.grupos.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                          Grupos ({agrupadaGrupoOptions.grupos.length}) — editar ou apagar:
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {agrupadaGrupoOptions.grupos.map((gr) =>
+                            editingCatalogSigla === `gr:${gr}` ? (
+                              <form
+                                key={`gr-${gr}`}
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  const clean = editingCatalogSiglaName
+                                    .trim()
+                                    .replace(/\s+/g, ' ');
+                                  if (!clean || renamingSiglaBusy) return;
+                                  setRenamingSiglaBusy(true);
+                                  try {
+                                    await handleRenameGrupo(gr, clean);
+                                    setEditingCatalogSigla(null);
+                                  } finally {
+                                    setRenamingSiglaBusy(false);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-indigo-400 bg-white px-1.5 py-0.5"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingCatalogSiglaName}
+                                  onChange={(e) => setEditingCatalogSiglaName(e.target.value)}
+                                  aria-label={`Novo nome para grupo ${gr}`}
+                                  className="w-20 text-[11px] font-bold text-slate-900 focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={!editingCatalogSiglaName.trim() || renamingSiglaBusy}
+                                  className="rounded bg-indigo-600 p-0.5 text-white cursor-pointer"
+                                >
+                                  <Check className="h-2.5 w-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCatalogSigla(null)}
+                                  className="rounded p-0.5 text-slate-500 cursor-pointer"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </form>
+                            ) : (
+                              <span
+                                key={`gr-${gr}`}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-indigo-200 bg-indigo-50 pl-2 pr-1 py-0.5 text-[11px] font-bold text-indigo-900"
+                              >
+                                <span>{gr}</span>
+                                <button
+                                  type="button"
+                                  title={`Editar grupo "${gr}"`}
+                                  onClick={() => {
+                                    setEditingCatalogSigla(`gr:${gr}`);
+                                    setEditingCatalogSiglaName(gr);
+                                  }}
+                                  className="rounded p-0.5 text-indigo-400 hover:text-indigo-700 cursor-pointer"
+                                >
+                                  <Edit3 className="h-2.5 w-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title={`Deletar grupo "${gr}"`}
+                                  onClick={() => handleDeleteGrupo(gr)}
+                                  className="rounded p-0.5 text-indigo-400 hover:text-rose-600 cursor-pointer"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -2676,6 +2957,10 @@ export function AdminDashboard({
                 selectedGrupos={selectedGrupos}
                 onChangeSelectedAgrupadas={setSelectedAgrupadas}
                 onChangeSelectedGrupos={setSelectedGrupos}
+                onRenameAgrupada={handleRenameAgrupada}
+                onDeleteAgrupada={handleDeleteAgrupada}
+                onRenameGrupo={handleRenameGrupo}
+                onDeleteGrupo={handleDeleteGrupo}
               />
             </div>
           )}
@@ -3362,6 +3647,10 @@ export function AdminDashboard({
           selectedGrupos={selectedGrupos}
           onChangeSelectedAgrupadas={setSelectedAgrupadas}
           onChangeSelectedGrupos={setSelectedGrupos}
+          onRenameAgrupada={handleRenameAgrupada}
+          onDeleteAgrupada={handleDeleteAgrupada}
+          onRenameGrupo={handleRenameGrupo}
+          onDeleteGrupo={handleDeleteGrupo}
           allAvailableLocationTags={allAvailableLocationTags}
           activeGroupSiglas={activeGroupSiglas}
           cellLabelMode={cellLabelMode}
@@ -3410,6 +3699,10 @@ export function AdminDashboard({
           selectedGrupos={selectedGrupos}
           onChangeSelectedAgrupadas={setSelectedAgrupadas}
           onChangeSelectedGrupos={setSelectedGrupos}
+          onRenameAgrupada={handleRenameAgrupada}
+          onDeleteAgrupada={handleDeleteAgrupada}
+          onRenameGrupo={handleRenameGrupo}
+          onDeleteGrupo={handleDeleteGrupo}
           allAvailableLocationTags={allAvailableLocationTags}
           cellLabelMode={cellLabelMode}
           cellColorMode={cellColorMode}
