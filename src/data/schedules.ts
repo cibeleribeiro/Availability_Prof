@@ -996,6 +996,105 @@ export function findTeacherMoveConflict(
   return null;
 }
 
+export interface AgrupadaGrupoTimeConflict {
+  otherTeacher: TeacherRecord;
+  otherSegment: SegmentKey;
+  otherSlot: TimeSlot;
+  agrupada: string;
+  grupo: string;
+  displayTag: string;
+}
+
+export function extractNormalizedAgrupadaGrupoPairs(
+  rawGroupString: string
+): Array<{ key: string; agrupada: string; grupo: string; displayTag: string }> {
+  const result: Array<{
+    key: string;
+    agrupada: string;
+    grupo: string;
+    displayTag: string;
+  }> = [];
+  const seen = new Set<string>();
+  for (const tag of splitGroupTags(rawGroupString)) {
+    const parsed = parseGroupTagParts(tag);
+    if (!parsed.agrupada || !parsed.grupo) continue;
+    const key = `${parsed.agrupada.toLowerCase()}||${parsed.grupo.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push({
+        key,
+        agrupada: parsed.agrupada,
+        grupo: parsed.grupo,
+        displayTag: parsed.raw,
+      });
+    }
+  }
+  return result;
+}
+
+export function findAgrupadaGrupoTimeConflict(
+  allTeachers: TeacherRecord[],
+  teacher: Pick<TeacherRecord, 'id' | 'groups' | 'slotGroups'>,
+  targetSegment: SegmentKey,
+  targetDay: DayKey,
+  targetSlotId: string,
+  options?: {
+    fromSegment?: SegmentKey;
+    fromDay?: DayKey;
+    fromSlotId?: string;
+    overrideRawGroup?: string;
+  }
+): AgrupadaGrupoTimeConflict | null {
+  const targetSlot = SEGMENTS[targetSegment].slots.find((s) => s.id === targetSlotId);
+  if (!targetSlot) return null;
+
+  let candidateRaw = options?.overrideRawGroup;
+  if (candidateRaw === undefined) {
+    if (options?.fromSegment && options?.fromDay && options?.fromSlotId) {
+      const fromKey = makeSlotGroupKey(
+        options.fromSegment,
+        options.fromDay,
+        options.fromSlotId
+      );
+      candidateRaw =
+        teacher.slotGroups?.[fromKey]?.trim() ||
+        getSlotGroup(teacher, targetSegment, targetDay, targetSlotId);
+    } else {
+      candidateRaw = getSlotGroup(teacher, targetSegment, targetDay, targetSlotId);
+    }
+  }
+
+  const candidatePairs = extractNormalizedAgrupadaGrupoPairs(candidateRaw);
+  if (candidatePairs.length === 0) return null;
+  const candidateByKey = new Map(candidatePairs.map((p) => [p.key, p]));
+
+  for (const other of allTeachers) {
+    if (other.id === teacher.id) continue;
+    for (const seg of SEGMENT_LIST) {
+      for (const otherSlotId of other.availability[seg.key]?.[targetDay] ?? []) {
+        const otherSlot = seg.slots.find((s) => s.id === otherSlotId);
+        if (!otherSlot || !slotsOverlap(otherSlot, targetSlot)) continue;
+        const otherRaw = getSlotGroup(other, seg.key, targetDay, otherSlotId);
+        for (const otherPair of extractNormalizedAgrupadaGrupoPairs(otherRaw)) {
+          if (candidateByKey.has(otherPair.key)) {
+            const matched = candidateByKey.get(otherPair.key)!;
+            return {
+              otherTeacher: other,
+              otherSegment: seg.key,
+              otherSlot,
+              agrupada: matched.agrupada,
+              grupo: matched.grupo,
+              displayTag: matched.displayTag,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 export function detectOverlaps(
   availability: AvailabilityMap,
   activeSegments: SegmentKey[]

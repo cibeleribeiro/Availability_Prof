@@ -37,6 +37,7 @@ import {
   countTotalSlots,
   detectOverlaps,
   detectRoomConflicts,
+  findAgrupadaGrupoTimeConflict,
   findTeacherMoveConflict,
   getAllTeacherLocations,
   getCellDisplayLabel,
@@ -1496,6 +1497,7 @@ const PX_PER_MIN = 1.65;
 function OverlaidLocationTimeline({
   locationKey,
   groupTeachers,
+  allTeachers,
   isUnassigned,
   showEmptyBands,
   cellLabelMode,
@@ -1510,6 +1512,7 @@ function OverlaidLocationTimeline({
 }: {
   locationKey: string;
   groupTeachers: TeacherRecord[];
+  allTeachers: TeacherRecord[];
   isUnassigned: boolean;
   showEmptyBands: boolean;
   cellLabelMode: CellLabelMode;
@@ -1633,6 +1636,18 @@ function OverlaidLocationTimeline({
           drag.segment,
           day,
           slot.id
+        ) ||
+        findAgrupadaGrupoTimeConflict(
+          allTeachers,
+          drag.teacher,
+          drag.segment,
+          day,
+          slot.id,
+          {
+            fromSegment: drag.segment,
+            fromDay: drag.day,
+            fromSlotId: drag.slotId,
+          }
         )
       ) {
         continue;
@@ -1692,6 +1707,18 @@ function OverlaidLocationTimeline({
         timelineDrag.segment,
         day,
         bestSlot.id
+      ) ||
+      findAgrupadaGrupoTimeConflict(
+        allTeachers,
+        timelineDrag.teacher,
+        timelineDrag.segment,
+        day,
+        bestSlot.id,
+        {
+          fromSegment: timelineDrag.segment,
+          fromDay: timelineDrag.day,
+          fromSlotId: timelineDrag.slotId,
+        }
       )
     ) {
       return null;
@@ -3037,6 +3064,7 @@ export function AdminByLocationView({
                   <OverlaidLocationTimeline
                     locationKey={group.key}
                     groupTeachers={group.teachers}
+                    allTeachers={teachers}
                     isUnassigned={group.isUnassigned}
                     showEmptyBands={!onlyOccupiedRows}
                     cellLabelMode={cellLabelMode}
@@ -3305,10 +3333,28 @@ export function AdminByLocationView({
                                               slot.id
                                             )
                                           : null;
+                                      const agConflict =
+                                        isDraggingInThisLoc &&
+                                        locTableDrag &&
+                                        !isDragSource
+                                          ? findAgrupadaGrupoTimeConflict(
+                                              teachers,
+                                              locTableDrag.teacher,
+                                              seg.key,
+                                              day.key,
+                                              slot.id,
+                                              {
+                                                fromSegment: locTableDrag.segment,
+                                                fromDay: locTableDrag.day,
+                                                fromSlotId: locTableDrag.slotId,
+                                              }
+                                            )
+                                          : null;
                                       const isValidDrop =
                                         isDraggingInThisLoc &&
                                         !isDragSource &&
                                         !dragMoveConflict &&
+                                        !agConflict &&
                                         (!restrictDragToOriginal ||
                                           isDraggedOfferedHere);
                                       const isDragOver =
@@ -3322,7 +3368,9 @@ export function AdminByLocationView({
                                             title={
                                               dragMoveConflict && locTableDrag
                                                 ? `Bloqueado: ${locTableDrag.teacher.name} já possui aula em ${SEGMENTS[dragMoveConflict.segment].shortName} (${dragMoveConflict.slot.label})`
-                                                : undefined
+                                                : agConflict
+                                                  ? `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${day.label} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName})`
+                                                  : undefined
                                             }
                                             onClick={() =>
                                               onOpenCellModal(
@@ -3376,7 +3424,7 @@ export function AdminByLocationView({
                                               );
                                             }}
                                             className={`w-full min-h-[48px] rounded-xl border p-1.5 text-left transition ${
-                                              dragMoveConflict
+                                              dragMoveConflict || agConflict
                                                 ? 'border-rose-300 bg-rose-50/45 opacity-70 cursor-not-allowed'
                                                 : isDragOver && isValidDrop
                                                   ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm cursor-pointer'

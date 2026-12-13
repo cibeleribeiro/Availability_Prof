@@ -55,6 +55,7 @@ import {
   detectOverlaps,
   detectRoomConflicts,
   extractAgrupadasAndGrupos,
+  findAgrupadaGrupoTimeConflict,
   findTeacherMoveConflict,
   getAllTeacherLocations,
   getCellDisplayLabel,
@@ -871,6 +872,22 @@ export function AdminDashboard({
     sigla: string
   ) {
     if (!selectedCellData) return;
+    if (sigla.trim()) {
+      const conflict = findAgrupadaGrupoTimeConflict(
+        teachers,
+        teacher,
+        selectedCellData.segment,
+        selectedCellData.day,
+        selectedCellData.slot.id,
+        { overrideRawGroup: sigla }
+      );
+      if (conflict) {
+        showToast(
+          `Bloqueado: "${conflict.displayTag}" já está com ${conflict.otherTeacher.name} em ${getDayShort(selectedCellData.day)} ${conflict.otherSlot.label} (${SEGMENTS[conflict.otherSegment].shortName}).`
+        );
+        return;
+      }
+    }
     const before = cloneTeacherSnapshot(teacher);
     const updated = await setTeacherSlotGroup(
       teacher,
@@ -970,6 +987,19 @@ export function AdminDashboard({
     slotId: string,
     locationName: string
   ) {
+    const agConflict = findAgrupadaGrupoTimeConflict(
+      teachers,
+      teacher,
+      segment,
+      day,
+      slotId
+    );
+    if (agConflict) {
+      showToast(
+        `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(day)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
+      );
+      return;
+    }
     const slotLabel =
       SEGMENTS[segment].slots.find((s) => s.id === slotId)?.label ?? slotId;
     try {
@@ -1019,6 +1049,31 @@ export function AdminDashboard({
     teacher: TeacherRecord,
     nextGroups: string[]
   ) {
+    const nextGroupString = nextGroups.join(', ');
+    if (nextGroupString.trim()) {
+      for (const seg of SEGMENT_LIST) {
+        for (const day of DAYS) {
+          for (const slotId of teacher.availability[seg.key]?.[day.key] ?? []) {
+            const slotKey = `${seg.key}|${day.key}|${slotId}`;
+            if (teacher.slotGroups?.[slotKey]?.trim()) continue;
+            const agConflict = findAgrupadaGrupoTimeConflict(
+              teachers,
+              teacher,
+              seg.key,
+              day.key,
+              slotId,
+              { overrideRawGroup: nextGroupString }
+            );
+            if (agConflict) {
+              showToast(
+                `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(day.key)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
+              );
+              return;
+            }
+          }
+        }
+      }
+    }
     const before = cloneTeacherSnapshot(teacher);
     const updated = await updateTeacherGroups(teacher, nextGroups);
     recordAdminChange(`Grupos de ${teacher.name}`, before, updated);
@@ -1229,6 +1284,21 @@ export function AdminDashboard({
       return;
     }
 
+    const agConflict = findAgrupadaGrupoTimeConflict(
+      teachers,
+      draggedTeacher,
+      segment,
+      toDay,
+      toSlotId,
+      { fromSegment: segment, fromDay, fromSlotId }
+    );
+    if (agConflict) {
+      showToast(
+        `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(toDay)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
+      );
+      return;
+    }
+
     const origAv = getOriginalAvailability(draggedTeacher);
     const isOffered = (origAv[segment]?.[toDay] ?? []).includes(toSlotId);
 
@@ -1290,6 +1360,21 @@ export function AdminDashboard({
     if (moveConflict) {
       showToast(
         `${teacher.name} já possui outra aula vinculada em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label}) neste horário.`
+      );
+      return;
+    }
+
+    const agConflict = findAgrupadaGrupoTimeConflict(
+      teachers,
+      teacher,
+      toSegment,
+      toDay,
+      toSlotId,
+      { fromSegment, fromDay, fromSlotId }
+    );
+    if (agConflict) {
+      showToast(
+        `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(toDay)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
       );
       return;
     }
@@ -1384,6 +1469,41 @@ export function AdminDashboard({
     const [toDay, toSlotId] = cellMoveTarget.split('|') as [DayKey, string];
     if (!toDay || !toSlotId) return;
 
+    const moveConflict = findTeacherMoveConflict(
+      teacher.availability,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id,
+      selectedCellData.segment,
+      toDay,
+      toSlotId
+    );
+    if (moveConflict) {
+      showToast(
+        `${teacher.name} já possui outra aula vinculada em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label}) neste horário.`
+      );
+      return;
+    }
+
+    const agConflict = findAgrupadaGrupoTimeConflict(
+      teachers,
+      teacher,
+      selectedCellData.segment,
+      toDay,
+      toSlotId,
+      {
+        fromSegment: selectedCellData.segment,
+        fromDay: selectedCellData.day,
+        fromSlotId: selectedCellData.slot.id,
+      }
+    );
+    if (agConflict) {
+      showToast(
+        `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(toDay)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
+      );
+      return;
+    }
+
     const toSlot = SEGMENTS[selectedCellData.segment].slots.find(
       (s) => s.id === toSlotId
     );
@@ -1413,6 +1533,20 @@ export function AdminDashboard({
     if (!selectedCellData || !cellAddTeacherId) return;
     const targetTeacher = teachers.find((t) => t.id === cellAddTeacherId);
     if (!targetTeacher) return;
+
+    const agConflict = findAgrupadaGrupoTimeConflict(
+      teachers,
+      targetTeacher,
+      selectedCellData.segment,
+      selectedCellData.day,
+      selectedCellData.slot.id
+    );
+    if (agConflict) {
+      showToast(
+        `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(selectedCellData.day)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
+      );
+      return;
+    }
 
     const before = cloneTeacherSnapshot(targetTeacher);
     let updated = await addTeacherSlot(
@@ -3261,11 +3395,30 @@ export function AdminDashboard({
                                     slot.id
                                   )
                                 : null;
+                            const agConflict =
+                              matrixDrag &&
+                              draggedTeacher &&
+                              matrixDrag.segment === matrixSegment &&
+                              !isDragSourceCell
+                                ? findAgrupadaGrupoTimeConflict(
+                                    teachers,
+                                    draggedTeacher,
+                                    matrixSegment,
+                                    day.key,
+                                    slot.id,
+                                    {
+                                      fromSegment: matrixDrag.segment,
+                                      fromDay: matrixDrag.fromDay,
+                                      fromSlotId: matrixDrag.fromSlotId,
+                                    }
+                                  )
+                                : null;
                             const isValidDrop =
                               Boolean(matrixDrag) &&
                               matrixDrag?.segment === matrixSegment &&
                               !isDragSourceCell &&
                               !dragMoveConflict &&
+                              !agConflict &&
                               (!restrictDragToOriginal || Boolean(isDraggedOfferedHere));
                             const isDragOver = matrixDragOverKey === cellKey;
 
@@ -3277,7 +3430,9 @@ export function AdminDashboard({
                                   title={
                                     dragMoveConflict && draggedTeacher
                                       ? `Bloqueado: ${draggedTeacher.name} já tem aula em ${SEGMENTS[dragMoveConflict.segment].shortName} (${dragMoveConflict.slot.label})`
-                                      : undefined
+                                      : agConflict
+                                        ? `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(day.key)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName})`
+                                        : undefined
                                   }
                                   onClick={() => {
                                     setCellMoveTeacherId(null);
@@ -3322,7 +3477,7 @@ export function AdminDashboard({
                                     handleMatrixDrop(day.key, slot.id);
                                   }}
                                   className={`w-full min-h-[52px] rounded-xl border p-1.5 text-left transition ${
-                                    dragMoveConflict
+                                    dragMoveConflict || agConflict
                                       ? 'border-rose-300 bg-rose-50/45 opacity-70 cursor-not-allowed'
                                       : isDragOver && isValidDrop
                                         ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm cursor-pointer'
@@ -5469,6 +5624,7 @@ export function AdminDashboard({
         <AdminTeacherScheduleModal
           key={manageTeacher.id}
           teacher={manageTeacher}
+          allTeachers={teachers}
           availableLocationTags={allAvailableLocationTags}
           availableGroupSiglas={activeGroupSiglas}
           onCreateLocationTag={handleCreateLocationTag}
