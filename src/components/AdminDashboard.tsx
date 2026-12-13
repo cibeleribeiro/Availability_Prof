@@ -18,7 +18,6 @@ import {
   GripVertical,
   KeyRound,
   Lock,
-  LogOut,
   MapPin,
   Plus,
   Redo2,
@@ -150,7 +149,7 @@ interface AdminDashboardProps {
   teachers: TeacherRecord[];
   isAuthenticated: boolean;
   onLogin: () => void;
-  onLogout: () => void;
+  onLogout?: () => void;
   onEditTeacher: (teacher: TeacherRecord) => void;
 }
 
@@ -172,7 +171,6 @@ export function AdminDashboard({
   teachers,
   isAuthenticated,
   onLogin,
-  onLogout,
   onEditTeacher,
 }: AdminDashboardProps) {
   const [passwordInput, setPasswordInput] = useState('');
@@ -1181,10 +1179,6 @@ export function AdminDashboard({
     }
   }
 
-  function handleLock() {
-    onLogout();
-  }
-
   async function handleDelete(teacher: TeacherRecord) {
     const confirmed = window.confirm(
       `Deseja realmente excluir o cadastro de "${teacher.name}"? Esta ação não pode ser desfeita.`
@@ -1926,14 +1920,6 @@ export function AdminDashboard({
           >
             <Download className="h-3.5 w-3.5" />
             CSV
-          </button>
-          <button
-            type="button"
-            onClick={handleLock}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Deslogar
           </button>
         </div>
       </div>
