@@ -94,6 +94,7 @@ import {
   removeGroupSigla,
   removeLocationTag,
   removeTeacherSlot,
+  renameGroupSigla,
   renameLocationTag,
   resetTeacherToOriginal,
   restoreDefaultLocationTags,
@@ -257,6 +258,9 @@ export function AdminDashboard({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [newPageSigla, setNewPageSigla] = useState('');
+  const [editingCatalogSigla, setEditingCatalogSigla] = useState<string | null>(null);
+  const [editingCatalogSiglaName, setEditingCatalogSiglaName] = useState('');
+  const [renamingSiglaBusy, setRenamingSiglaBusy] = useState(false);
   const [cellSiglaTeacherId, setCellSiglaTeacherId] = useState<string | null>(null);
   const [cellSlotLocTeacherId, setCellSlotLocTeacherId] = useState<string | null>(null);
   const [newCellSlotLocation, setNewCellSlotLocation] = useState('');
@@ -685,6 +689,19 @@ export function AdminDashboard({
     if (!clean) return;
     await addGroupSigla(clean);
     showToast(`Sigla de grupo "${clean}" inserida e selecionada para uso!`);
+  }
+
+  async function handleRenameGroupSigla(oldSigla: string, newSigla: string) {
+    const oldClean = oldSigla.trim().replace(/\s+/g, ' ');
+    const newClean = newSigla.trim().replace(/\s+/g, ' ');
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    try {
+      const finalName = await renameGroupSigla(oldClean, newClean, teachers);
+      showToast(`Tag "${oldClean}" alterada para "${finalName}" em todo o sistema!`);
+    } catch (err) {
+      console.error('Erro ao editar tag de grupo:', err);
+      showToast('Erro ao editar tag na Nuvem. Tente novamente.');
+    }
   }
 
   async function handleRemoveGroupSigla(sigla: string) {
@@ -2412,6 +2429,53 @@ export function AdminDashboard({
                       const isEnabled = activeGroupSiglas.some(
                         (s) => s.toLowerCase() === sigla.toLowerCase()
                       );
+                      if (editingCatalogSigla === sigla) {
+                        return (
+                          <form
+                            key={sigla}
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const clean = editingCatalogSiglaName
+                                .trim()
+                                .replace(/\s+/g, ' ');
+                              if (!clean || renamingSiglaBusy) return;
+                              setRenamingSiglaBusy(true);
+                              try {
+                                await handleRenameGroupSigla(sigla, clean);
+                                setEditingCatalogSigla(null);
+                              } finally {
+                                setRenamingSiglaBusy(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-white px-2 py-0.5 shadow-xs"
+                          >
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingCatalogSiglaName}
+                              onChange={(e) => setEditingCatalogSiglaName(e.target.value)}
+                              aria-label={`Novo nome para tag ${sigla}`}
+                              className="w-28 text-xs font-bold text-slate-900 focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!editingCatalogSiglaName.trim() || renamingSiglaBusy}
+                              title="Salvar novo nome"
+                              className="rounded bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Check className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCatalogSigla(null)}
+                              title="Cancelar"
+                              className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </form>
+                        );
+                      }
                       return (
                         <div
                           key={sigla}
@@ -2424,7 +2488,7 @@ export function AdminDashboard({
                           <button
                             type="button"
                             onClick={() => handleToggleEnabledSigla(sigla)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 cursor-pointer"
                             title={
                               isEnabled
                                 ? `Desmarcar "${sigla}" das siglas em uso`
@@ -2441,6 +2505,21 @@ export function AdminDashboard({
                               {isEnabled && <Check className="h-2.5 w-2.5 stroke-[3]" />}
                             </span>
                             <span>{sigla}</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`Editar tag "${sigla}"`}
+                            onClick={() => {
+                              setEditingCatalogSigla(sigla);
+                              setEditingCatalogSiglaName(sigla);
+                            }}
+                            className={`p-1 transition cursor-pointer ${
+                              isEnabled
+                                ? 'text-white/60 hover:text-white'
+                                : 'text-slate-400 hover:text-indigo-700'
+                            }`}
+                          >
+                            <Edit3 className="h-3 w-3" />
                           </button>
                           <button
                             type="button"
@@ -3229,11 +3308,13 @@ export function AdminDashboard({
           cellColorMode={cellColorMode}
           onChangeTeacherLocations={handleChangeTeacherLocations}
           onCreateLocationTag={handleCreateLocationTag}
+          onRenameLocationTag={handleRenameLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}
           onSetTeacherSlotLocation={handleSetSpecificSlotLocation}
           onAddTeacherSlotWithLocation={handleAddTeacherSlotWithLocation}
           onChangeTeacherGroups={handleChangeTeacherGroups}
           onCreateGroupSigla={handleCreateGroupSigla}
+          onRenameGroupSigla={handleRenameGroupSigla}
           onDeleteGroupSigla={handleRemoveGroupSigla}
           onOpenCellModal={(
             segment,
@@ -3670,6 +3751,7 @@ export function AdminDashboard({
                         availableTags={allAvailableLocationTags}
                         onChangeTags={(next) => handleChangeTeacherLocations(t, next)}
                         onCreateTag={handleCreateLocationTag}
+                        onRenameCatalogTag={handleRenameLocationTag}
                         onDeleteCatalogTag={handleRemoveLocationTag}
                       />
                     </div>
@@ -3687,6 +3769,7 @@ export function AdminDashboard({
                         availableSiglas={activeGroupSiglas}
                         onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
                         onCreateSigla={handleCreateGroupSigla}
+                        onRenameCatalogSigla={handleRenameGroupSigla}
                         onDeleteCatalogSigla={handleRemoveGroupSigla}
                       />
                     </div>
@@ -4715,6 +4798,7 @@ export function AdminDashboard({
                             availableSiglas={activeGroupSiglas}
                             onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
                             onCreateSigla={handleCreateGroupSigla}
+                            onRenameCatalogSigla={handleRenameGroupSigla}
                             onDeleteCatalogSigla={handleRemoveGroupSigla}
                             compact
                           />
@@ -4739,6 +4823,7 @@ export function AdminDashboard({
                             onSelectSigla={(sigla) =>
                               handleSetCellTeacherGroupSigla(t, sigla)
                             }
+                            onRenameCatalogSigla={handleRenameGroupSigla}
                             onDeleteCatalogSigla={handleRemoveGroupSigla}
                             compact
                           />
@@ -4837,6 +4922,7 @@ export function AdminDashboard({
                             availableTags={allAvailableLocationTags}
                             onChangeTags={(next) => handleChangeTeacherLocations(t, next)}
                             onCreateTag={handleCreateLocationTag}
+                            onRenameCatalogTag={handleRenameLocationTag}
                             onDeleteCatalogTag={handleRemoveLocationTag}
                             compact
                           />
@@ -5047,8 +5133,10 @@ export function AdminDashboard({
           availableLocationTags={allAvailableLocationTags}
           availableGroupSiglas={activeGroupSiglas}
           onCreateLocationTag={handleCreateLocationTag}
+          onRenameLocationTag={handleRenameLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}
           onCreateGroupSigla={handleCreateGroupSigla}
+          onRenameGroupSigla={handleRenameGroupSigla}
           onDeleteGroupSigla={handleRemoveGroupSigla}
           onRecordHistory={recordAdminChange}
           onClose={() => setManageTeacherId(null)}

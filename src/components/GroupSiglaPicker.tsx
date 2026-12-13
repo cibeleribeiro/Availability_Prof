@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Check, Plus, X } from 'lucide-react';
+import { Check, Edit3, Plus, X } from 'lucide-react';
 
 interface GroupSiglaPickerProps {
   selectedSigla: string;
   availableSiglas: string[];
   onSelectSigla: (sigla: string) => Promise<void> | void;
+  onRenameCatalogSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
   onDeleteCatalogSigla?: (sigla: string) => Promise<void> | void;
   compact?: boolean;
 }
@@ -13,10 +14,14 @@ export function GroupSiglaPicker({
   selectedSigla,
   availableSiglas,
   onSelectSigla,
+  onRenameCatalogSigla,
   onDeleteCatalogSigla,
   compact = false,
 }: GroupSiglaPickerProps) {
   const [customSigla, setCustomSigla] = useState('');
+  const [editingSigla, setEditingSigla] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
 
   const selectedLower = selectedSigla.trim().toLowerCase();
 
@@ -38,6 +43,51 @@ export function GroupSiglaPicker({
         )}
         {availableSiglas.map((sigla) => {
           const active = sigla.trim().toLowerCase() === selectedLower;
+          if (editingSigla === sigla && onRenameCatalogSigla) {
+            return (
+              <form
+                key={sigla}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = editingValue.trim().replace(/\s+/g, ' ');
+                  if (!clean || renamingBusy) return;
+                  setRenamingBusy(true);
+                  try {
+                    await onRenameCatalogSigla(sigla, clean);
+                    setEditingSigla(null);
+                  } finally {
+                    setRenamingBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-400 bg-white px-1.5 py-0.5 shadow-2xs"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={editingValue}
+                  onChange={(e) => setEditingValue(e.target.value)}
+                  aria-label={`Novo nome para tag ${sigla}`}
+                  className="w-24 text-[11px] font-bold text-slate-900 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!editingValue.trim() || renamingBusy}
+                  title="Salvar novo nome da tag"
+                  className="rounded bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                >
+                  <Check className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Cancelar edição"
+                  onClick={() => setEditingSigla(null)}
+                  className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </form>
+            );
+          }
           return (
             <div
               key={sigla}
@@ -51,12 +101,30 @@ export function GroupSiglaPicker({
                 type="button"
                 onClick={() => onSelectSigla(active ? '' : sigla)}
                 className={`inline-flex items-center gap-1 py-0.5 cursor-pointer ${
-                  onDeleteCatalogSigla ? 'pl-2 pr-1' : 'px-2'
+                  onDeleteCatalogSigla || onRenameCatalogSigla ? 'pl-2 pr-1' : 'px-2'
                 }`}
               >
                 {active && <Check className="h-3 w-3 shrink-0" />}
                 <span>{sigla}</span>
               </button>
+              {onRenameCatalogSigla && (
+                <button
+                  type="button"
+                  title={`Editar tag "${sigla}"`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingSigla(sigla);
+                    setEditingValue(sigla);
+                  }}
+                  className={`rounded p-0.5 transition cursor-pointer ${
+                    active
+                      ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                      : 'text-slate-400 hover:bg-indigo-100 hover:text-indigo-700'
+                  }`}
+                >
+                  <Edit3 className="h-2.5 w-2.5" />
+                </button>
+              )}
               {onDeleteCatalogSigla && (
                 <button
                   type="button"
@@ -119,6 +187,7 @@ interface TeacherGroupPickerProps {
   availableSiglas: string[];
   onChangeGroups: (nextGroups: string[]) => Promise<void> | void;
   onCreateSigla?: (sigla: string) => Promise<void> | void;
+  onRenameCatalogSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
   onDeleteCatalogSigla?: (sigla: string) => Promise<void> | void;
   compact?: boolean;
 }
@@ -128,10 +197,14 @@ export function TeacherGroupPicker({
   availableSiglas,
   onChangeGroups,
   onCreateSigla,
+  onRenameCatalogSigla,
   onDeleteCatalogSigla,
   compact = false,
 }: TeacherGroupPickerProps) {
   const [customGroup, setCustomGroup] = useState('');
+  const [editingSigla, setEditingSigla] = useState<string | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
 
   const selectedLower = new Set(selectedGroups.map((g) => g.trim().toLowerCase()));
 
@@ -176,6 +249,51 @@ export function TeacherGroupPicker({
         )}
         {allOptions.map((sigla) => {
           const active = selectedLower.has(sigla.toLowerCase());
+          if (editingSigla === sigla && onRenameCatalogSigla) {
+            return (
+              <form
+                key={sigla}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = editingValue.trim().replace(/\s+/g, ' ');
+                  if (!clean || renamingBusy) return;
+                  setRenamingBusy(true);
+                  try {
+                    await onRenameCatalogSigla(sigla, clean);
+                    setEditingSigla(null);
+                  } finally {
+                    setRenamingBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-400 bg-white px-1.5 py-0.5 shadow-2xs"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={editingValue}
+                  onChange={(e) => setEditingValue(e.target.value)}
+                  aria-label={`Novo nome para tag ${sigla}`}
+                  className="w-24 text-[11px] font-bold text-slate-900 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!editingValue.trim() || renamingBusy}
+                  title="Salvar novo nome da tag"
+                  className="rounded bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                >
+                  <Check className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Cancelar edição"
+                  onClick={() => setEditingSigla(null)}
+                  className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </form>
+            );
+          }
           return (
             <div
               key={sigla}
@@ -189,12 +307,30 @@ export function TeacherGroupPicker({
                 type="button"
                 onClick={() => toggleGroup(sigla)}
                 className={`inline-flex items-center gap-1 py-0.5 cursor-pointer ${
-                  onDeleteCatalogSigla ? 'pl-2 pr-1' : 'px-2'
+                  onDeleteCatalogSigla || onRenameCatalogSigla ? 'pl-2 pr-1' : 'px-2'
                 }`}
               >
                 {active && <Check className="h-3 w-3 shrink-0" />}
                 <span>{sigla}</span>
               </button>
+              {onRenameCatalogSigla && (
+                <button
+                  type="button"
+                  title={`Editar tag "${sigla}"`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingSigla(sigla);
+                    setEditingValue(sigla);
+                  }}
+                  className={`rounded p-0.5 transition cursor-pointer ${
+                    active
+                      ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                      : 'text-slate-400 hover:bg-indigo-100 hover:text-indigo-700'
+                  }`}
+                >
+                  <Edit3 className="h-2.5 w-2.5" />
+                </button>
+              )}
               {onDeleteCatalogSigla && (
                 <button
                   type="button"

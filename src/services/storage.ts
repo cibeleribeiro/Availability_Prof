@@ -1480,6 +1480,126 @@ export async function removeGroupSigla(
   return next;
 }
 
+export async function renameGroupSigla(
+  oldSigla: string,
+  newSigla: string,
+  teachersToUpdate?: TeacherRecord[]
+): Promise<string> {
+  const oldClean = oldSigla.trim().replace(/\s+/g, ' ');
+  const newClean = newSigla.trim().replace(/\s+/g, ' ');
+  if (!oldClean || !newClean) return oldClean || newClean;
+
+  const oldLow = oldClean.toLowerCase();
+  if (oldClean === newClean) return newClean;
+
+  const db = getDb();
+  let current = readLocalGroupSiglas();
+  let currentEnabled = readLocalEnabledGroupSiglas();
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, SETTINGS_COLLECTION, 'group_siglas'));
+      const data = snap.data() as
+        | { siglas?: string[]; enabledSiglas?: string[] }
+        | undefined;
+      if (Array.isArray(data?.siglas)) {
+        current = normalizeLocations(data.siglas);
+      }
+      if (Array.isArray(data?.enabledSiglas)) {
+        currentEnabled = normalizeLocations(data.enabledSiglas);
+      } else if (Array.isArray(data?.siglas)) {
+        currentEnabled = normalizeLocations(data.siglas);
+      }
+    } catch {
+      // fallback to local snapshot
+    }
+  }
+
+  const wasPresent = current.some((s) => s.toLowerCase() === oldLow);
+  const replacedList = wasPresent
+    ? current.map((s) => (s.toLowerCase() === oldLow ? newClean : s))
+    : [...current, newClean];
+  const next = normalizeLocations(replacedList);
+
+  const wasEnabled = currentEnabled.some((s) => s.toLowerCase() === oldLow);
+  const replacedEnabled = wasEnabled
+    ? currentEnabled.map((s) => (s.toLowerCase() === oldLow ? newClean : s))
+    : [...currentEnabled, newClean];
+  const nextEnabled = normalizeLocations(replacedEnabled);
+
+  writeLocalGroupSiglas(next);
+  writeLocalEnabledGroupSiglas(nextEnabled);
+
+  if (db) {
+    await setDoc(
+      doc(db, SETTINGS_COLLECTION, 'group_siglas'),
+      { siglas: next, enabledSiglas: nextEnabled, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+  }
+
+  const candidates =
+    teachersToUpdate && teachersToUpdate.length > 0
+      ? teachersToUpdate
+      : readLocalTeachers();
+
+  const matchesTag = (val: string) =>
+    val
+      .split(',')
+      .map((p) => p.trim().replace(/\s+/g, ' ').toLowerCase())
+      .filter(Boolean)
+      .some((p) => p === oldLow);
+
+  const replaceTagInSlotVal = (val: string) =>
+    val
+      .split(',')
+      .map((p) => p.trim().replace(/\s+/g, ' '))
+      .filter(Boolean)
+      .map((p) => (p.toLowerCase() === oldLow ? newClean : p))
+      .join(', ');
+
+  const affected = candidates.filter(
+    (t) =>
+      (t.groups ?? []).some(matchesTag) ||
+      Object.values(t.slotGroups ?? {}).some(matchesTag) ||
+      Object.values(t.originalSlotGroups ?? {}).some(matchesTag)
+  );
+
+  for (const t of affected) {
+    const nextGroups = normalizeLocations(
+      (t.groups ?? []).map((g) =>
+        g.trim().replace(/\s+/g, ' ').toLowerCase() === oldLow ? newClean : g
+      )
+    );
+    const nextSlotGroups = normalizeSlotGroups(t.slotGroups);
+    for (const [k, v] of Object.entries(nextSlotGroups)) {
+      if (matchesTag(v)) {
+        nextSlotGroups[k] = replaceTagInSlotVal(v);
+      }
+    }
+    const nextOriginalSlotGroups = normalizeSlotGroups(t.originalSlotGroups);
+    for (const [k, v] of Object.entries(nextOriginalSlotGroups)) {
+      if (matchesTag(v)) {
+        nextOriginalSlotGroups[k] = replaceTagInSlotVal(v);
+      }
+    }
+    await saveTeacher(
+      {
+        ...t,
+        groups: nextGroups,
+        slotGroups: nextSlotGroups,
+        slotLocations: normalizeSlotGroups(t.slotLocations),
+        originalSegments: getOriginalSegments(t),
+        originalAvailability: getOriginalAvailability(t),
+        originalSlotGroups: nextOriginalSlotGroups,
+        originalSlotLocations: normalizeSlotGroups(t.originalSlotLocations),
+      },
+      { source: 'admin' }
+    );
+  }
+
+  return newClean;
+}
+
 export interface CloudAdminPreferences {
   activeTab?: 'consolidated' | 'byTeacher' | 'byLocation' | 'teachers' | 'exports';
   selectedViewTeacherId?: string;

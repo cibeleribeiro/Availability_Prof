@@ -57,8 +57,10 @@ interface AdminTeacherScheduleModalProps {
   availableLocationTags: string[];
   availableGroupSiglas: string[];
   onCreateLocationTag: (tag: string) => Promise<void> | void;
+  onRenameLocationTag?: (oldTag: string, newTag: string) => Promise<void> | void;
   onDeleteLocationTag?: (tag: string) => Promise<void> | void;
   onCreateGroupSigla: (sigla: string) => Promise<void> | void;
+  onRenameGroupSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
   onDeleteGroupSigla?: (sigla: string) => Promise<void> | void;
   onRecordHistory?: (
     label: string,
@@ -89,8 +91,10 @@ export function AdminTeacherScheduleModal({
   availableLocationTags,
   availableGroupSiglas,
   onCreateLocationTag,
+  onRenameLocationTag,
   onDeleteLocationTag,
   onCreateGroupSigla,
+  onRenameGroupSigla,
   onDeleteGroupSigla,
   onRecordHistory,
   onClose,
@@ -717,6 +721,7 @@ export function AdminTeacherScheduleModal({
               }
               availableSiglas={availableGroupSiglas}
               onSelectSigla={handleAssignDraftSigla}
+              onRenameCatalogSigla={onRenameGroupSigla}
               onDeleteCatalogSigla={onDeleteGroupSigla}
               compact
             />
@@ -862,6 +867,7 @@ export function AdminTeacherScheduleModal({
                   await updateTeacherLocations(teacher, nextTags);
                 }}
                 onCreateTag={onCreateLocationTag}
+                onRenameCatalogTag={onRenameLocationTag}
                 onDeleteCatalogTag={onDeleteLocationTag}
                 compact
               />
@@ -889,6 +895,7 @@ export function AdminTeacherScheduleModal({
                   );
                 }}
                 onCreateSigla={onCreateGroupSigla}
+                onRenameCatalogSigla={onRenameGroupSigla}
                 onDeleteCatalogSigla={onDeleteGroupSigla}
                 compact
               />

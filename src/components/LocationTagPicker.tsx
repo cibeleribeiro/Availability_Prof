@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, MapPin, Plus, X } from 'lucide-react';
+import { Check, Edit3, MapPin, Plus, X } from 'lucide-react';
 import { getLocationColorTheme } from '../data/schedules';
 
 interface LocationTagPickerProps {
@@ -7,6 +7,7 @@ interface LocationTagPickerProps {
   availableTags: string[];
   onChangeTags: (nextTags: string[]) => void;
   onCreateTag: (newTag: string) => Promise<void> | void;
+  onRenameCatalogTag?: (oldTag: string, newTag: string) => Promise<void> | void;
   onDeleteCatalogTag?: (tag: string) => Promise<void> | void;
   compact?: boolean;
 }
@@ -16,10 +17,14 @@ export function LocationTagPicker({
   availableTags,
   onChangeTags,
   onCreateTag,
+  onRenameCatalogTag,
   onDeleteCatalogTag,
   compact = false,
 }: LocationTagPickerProps) {
   const [newTagName, setNewTagName] = useState('');
+  const [editingTag, setEditingTag] = useState<string | null>(null);
+  const [editingTagValue, setEditingTagValue] = useState('');
+  const [renamingBusy, setRenamingBusy] = useState(false);
 
   const selectedLower = new Set(selectedTags.map((t) => t.trim().toLowerCase()));
 
@@ -98,15 +103,60 @@ export function LocationTagPicker({
         )}
       </div>
 
-      {/* Catálogo clicável para adicionar, remover do professor ou excluir do catálogo */}
+      {/* Catálogo clicável para adicionar, editar ou excluir do catálogo */}
       <div className="space-y-1.5">
         <span className="block text-[11px] font-semibold text-slate-500">
-          Clique no local para vincular ao professor{onDeleteCatalogTag ? ' (ou no × para excluir local)' : ''}:
+          Clique no local para vincular ao professor{onRenameCatalogTag || onDeleteCatalogTag ? ' (ou edite/exclua nos ícones)' : ''}:
         </span>
         <div className="flex flex-wrap gap-1.5">
           {availableTags.map((tag) => {
             const active = selectedLower.has(tag.trim().toLowerCase());
             const theme = getLocationColorTheme(tag, availableTags);
+            if (editingTag === tag && onRenameCatalogTag) {
+              return (
+                <form
+                  key={tag}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const clean = editingTagValue.trim().replace(/\s+/g, ' ');
+                    if (!clean || renamingBusy) return;
+                    setRenamingBusy(true);
+                    try {
+                      await onRenameCatalogTag(tag, clean);
+                      setEditingTag(null);
+                    } finally {
+                      setRenamingBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-400 bg-white px-2 py-0.5 shadow-2xs"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingTagValue}
+                    onChange={(e) => setEditingTagValue(e.target.value)}
+                    aria-label={`Novo nome para ${tag}`}
+                    className="w-28 text-[11px] font-semibold text-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!editingTagValue.trim() || renamingBusy}
+                    title="Salvar novo nome"
+                    className="rounded-full bg-indigo-600 p-0.5 text-white hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Check className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Cancelar edição"
+                    onClick={() => setEditingTag(null)}
+                    className="rounded-full p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </form>
+              );
+            }
             return (
               <div
                 key={tag}
@@ -125,7 +175,7 @@ export function LocationTagPicker({
                       : `Clique para vincular "${tag}" a este professor`
                   }
                   className={`inline-flex items-center gap-1.5 py-1 cursor-pointer ${
-                    onDeleteCatalogTag ? 'pl-2.5 pr-1' : 'px-2.5'
+                    onRenameCatalogTag || onDeleteCatalogTag ? 'pl-2.5 pr-1' : 'px-2.5'
                   }`}
                 >
                   {active ? (
@@ -138,6 +188,20 @@ export function LocationTagPicker({
                   )}
                   <span>{tag}</span>
                 </button>
+                {onRenameCatalogTag && (
+                  <button
+                    type="button"
+                    title={`Editar nome de "${tag}"`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingTag(tag);
+                      setEditingTagValue(tag);
+                    }}
+                    className="rounded-full p-0.5 opacity-60 hover:opacity-100 hover:bg-white/80 hover:text-indigo-700 transition cursor-pointer"
+                  >
+                    <Edit3 className="h-2.5 w-2.5" />
+                  </button>
+                )}
                 {onDeleteCatalogTag && (
                   <button
                     type="button"

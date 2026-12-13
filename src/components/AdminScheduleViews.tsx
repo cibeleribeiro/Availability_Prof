@@ -106,6 +106,7 @@ interface AdminByTeacherViewProps {
   cellColorMode: CellColorMode;
   onChangeTeacherLocations: (teacher: TeacherRecord, nextTags: string[]) => Promise<void> | void;
   onCreateLocationTag: (tag: string) => Promise<void> | void;
+  onRenameLocationTag?: (oldTag: string, newTag: string) => Promise<void> | void;
   onDeleteLocationTag?: (tag: string) => Promise<void> | void;
   onSetTeacherSlotLocation?: (
     teacher: TeacherRecord,
@@ -123,6 +124,7 @@ interface AdminByTeacherViewProps {
   ) => Promise<void> | void;
   onChangeTeacherGroups: (teacher: TeacherRecord, nextGroups: string[]) => Promise<void> | void;
   onCreateGroupSigla: (sigla: string) => Promise<void> | void;
+  onRenameGroupSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
   onDeleteGroupSigla?: (sigla: string) => Promise<void> | void;
   onOpenCellModal: (
     segment: SegmentKey,
@@ -161,11 +163,13 @@ export function AdminByTeacherView({
   cellColorMode,
   onChangeTeacherLocations,
   onCreateLocationTag,
+  onRenameLocationTag,
   onDeleteLocationTag,
   onSetTeacherSlotLocation,
   onAddTeacherSlotWithLocation,
   onChangeTeacherGroups,
   onCreateGroupSigla,
+  onRenameGroupSigla,
   onDeleteGroupSigla,
   onOpenCellModal,
   onOpenTeacherModal,
@@ -638,6 +642,7 @@ export function AdminByTeacherView({
               availableTags={allAvailableLocationTags}
               onChangeTags={(next) => onChangeTeacherLocations(activeTeacher, next)}
               onCreateTag={onCreateLocationTag}
+              onRenameCatalogTag={onRenameLocationTag}
               onDeleteCatalogTag={onDeleteLocationTag}
               compact
             />
@@ -665,6 +670,7 @@ export function AdminByTeacherView({
               availableSiglas={activeGroupSiglas}
               onChangeGroups={(next) => onChangeTeacherGroups(activeTeacher, next)}
               onCreateSigla={onCreateGroupSigla}
+              onRenameCatalogSigla={onRenameGroupSigla}
               onDeleteCatalogSigla={onDeleteGroupSigla}
               compact
             />
