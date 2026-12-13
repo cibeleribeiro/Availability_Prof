@@ -29,6 +29,7 @@ import {
   cloneAvailability,
   countSegmentSlots,
   detectOverlaps,
+  findTeacherMoveConflict,
   getCellOverlaps,
   getDayShort,
   getOriginalAvailability,
@@ -297,6 +298,22 @@ export function AdminTeacherScheduleModal({
   ) {
     if (source.day === targetDay && source.slotId === targetSlotId) {
       setMovingSource(null);
+      return;
+    }
+
+    const moveConflict = findTeacherMoveConflict(
+      draftAvailability,
+      source.segment,
+      source.day,
+      source.slotId,
+      source.segment,
+      targetDay,
+      targetSlotId
+    );
+    if (moveConflict) {
+      onNotify(
+        `Não é possível mover para este horário: o professor já está vinculado em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label}).`
+      );
       return;
     }
 
@@ -1043,10 +1060,26 @@ export function AdminTeacherScheduleModal({
                                   movingSource?.slotId === slot.id;
                                 const isDragOver = dragOverKey === cellKey;
 
+                                const moveConflict =
+                                  movingSource &&
+                                  movingSource.segment === segment.key &&
+                                  !isMovingThis
+                                    ? findTeacherMoveConflict(
+                                        draftAvailability,
+                                        movingSource.segment,
+                                        movingSource.day,
+                                        movingSource.slotId,
+                                        segment.key,
+                                        day.key,
+                                        slot.id
+                                      )
+                                    : null;
+
                                 const isValidMoveTarget =
                                   movingSource &&
                                   movingSource.segment === segment.key &&
                                   !isMovingThis &&
+                                  !moveConflict &&
                                   (!restrictMoveToOriginal || offered);
 
                                 const cellOverlaps = selected
@@ -1063,25 +1096,21 @@ export function AdminTeacherScheduleModal({
                                   <td key={day.key} className="py-1.5 px-1.5 text-center">
                                     <div
                                       onDragOver={(e) => {
-                                        if (
-                                          movingSource &&
-                                          movingSource.segment === segment.key
-                                        ) {
+                                        if (isValidMoveTarget) {
                                           e.preventDefault();
+                                          e.dataTransfer.dropEffect = 'move';
                                           setDragOverKey(cellKey);
+                                        } else if (dragOverKey === cellKey) {
+                                          setDragOverKey(null);
                                         }
                                       }}
                                       onDragLeave={() => {
                                         if (dragOverKey === cellKey) setDragOverKey(null);
                                       }}
                                       onDrop={(e) => {
+                                        if (!isValidMoveTarget || !movingSource) return;
                                         e.preventDefault();
-                                        if (
-                                          movingSource &&
-                                          movingSource.segment === segment.key
-                                        ) {
-                                          executeMove(movingSource, day.key, slot.id);
-                                        }
+                                        executeMove(movingSource, day.key, slot.id);
                                       }}
                                       onClick={() => {
                                         if (movingSource) {
@@ -1093,19 +1122,23 @@ export function AdminTeacherScheduleModal({
                                         }
                                       }}
                                       title={
-                                        selected
-                                          ? offered
-                                            ? 'Ativo (oferecido pelo professor) — escolha a sala abaixo ou arraste pela alça esquerda'
-                                            : 'Adicionado pela coordenação (fora da oferta original) — escolha a sala abaixo ou arraste pela alça esquerda'
-                                          : offered
-                                            ? 'Oferecido pelo professor (atualmente removido) — clique para restaurar ou mova um horário para cá'
-                                            : 'Fora da oferta original — clique para adicionar manualmente'
+                                        moveConflict
+                                          ? `Bloqueado: professor já possui aula em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label})`
+                                          : selected
+                                            ? offered
+                                              ? 'Ativo (oferecido pelo professor) — escolha a sala abaixo ou arraste pela alça esquerda'
+                                              : 'Adicionado pela coordenação (fora da oferta original) — escolha a sala abaixo ou arraste pela alça esquerda'
+                                            : offered
+                                              ? 'Oferecido pelo professor (atualmente removido) — clique para restaurar ou mova um horário para cá'
+                                              : 'Fora da oferta original — clique para adicionar manualmente'
                                       }
                                       className={`group relative flex min-h-[48px] w-full flex-col items-stretch justify-center gap-1 rounded-xl border px-1.5 py-1 text-xs font-semibold transition-all ${
                                         isMovingThis
                                           ? 'border-indigo-500 bg-indigo-100 text-indigo-900 ring-2 ring-indigo-400 opacity-75'
-                                          : isDragOver && isValidMoveTarget
-                                            ? 'border-emerald-500 bg-emerald-100 text-emerald-900 ring-2 ring-emerald-400 scale-[1.02]'
+                                          : moveConflict
+                                            ? 'border-rose-300 bg-rose-50/70 text-rose-800 opacity-75 cursor-not-allowed'
+                                            : isDragOver && isValidMoveTarget
+                                              ? 'border-emerald-500 bg-emerald-100 text-emerald-900 ring-2 ring-emerald-400 scale-[1.02]'
                                             : selected
                                               ? hasOverlap
                                                 ? 'border-amber-400 bg-amber-50 text-amber-900 ring-1 ring-amber-300'

@@ -56,6 +56,7 @@ import {
   detectOverlaps,
   detectRoomConflicts,
   extractAgrupadasAndGrupos,
+  findTeacherMoveConflict,
   getAllTeacherLocations,
   getCellDisplayLabel,
   getCellOverlaps,
@@ -1104,6 +1105,22 @@ export function AdminDashboard({
 
     if (fromDay === toDay && fromSlotId === toSlotId) return;
 
+    const moveConflict = findTeacherMoveConflict(
+      draggedTeacher.availability,
+      segment,
+      fromDay,
+      fromSlotId,
+      segment,
+      toDay,
+      toSlotId
+    );
+    if (moveConflict) {
+      showToast(
+        `${draggedTeacher.name} já possui outra aula vinculada em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label}) neste horário.`
+      );
+      return;
+    }
+
     const origAv = getOriginalAvailability(draggedTeacher);
     const isOffered = (origAv[segment]?.[toDay] ?? []).includes(toSlotId);
 
@@ -1150,6 +1167,22 @@ export function AdminDashboard({
       fromDay === toDay &&
       fromSlotId === toSlotId
     ) {
+      return;
+    }
+
+    const moveConflict = findTeacherMoveConflict(
+      teacher.availability,
+      fromSegment,
+      fromDay,
+      fromSlotId,
+      toSegment,
+      toDay,
+      toSlotId
+    );
+    if (moveConflict) {
+      showToast(
+        `${teacher.name} já possui outra aula vinculada em ${SEGMENTS[moveConflict.segment].shortName} (${moveConflict.slot.label}) neste horário.`
+      );
       return;
     }
 
@@ -2942,10 +2975,26 @@ export function AdminDashboard({
                                   day.key
                                 ] ?? []
                               ).includes(slot.id);
+                            const dragMoveConflict =
+                              matrixDrag &&
+                              draggedTeacher &&
+                              matrixDrag.segment === matrixSegment &&
+                              !isDragSourceCell
+                                ? findTeacherMoveConflict(
+                                    draggedTeacher.availability,
+                                    matrixDrag.segment,
+                                    matrixDrag.fromDay,
+                                    matrixDrag.fromSlotId,
+                                    matrixSegment,
+                                    day.key,
+                                    slot.id
+                                  )
+                                : null;
                             const isValidDrop =
                               Boolean(matrixDrag) &&
                               matrixDrag?.segment === matrixSegment &&
                               !isDragSourceCell &&
+                              !dragMoveConflict &&
                               (!restrictDragToOriginal || Boolean(isDraggedOfferedHere));
                             const isDragOver = matrixDragOverKey === cellKey;
 
@@ -2954,6 +3003,11 @@ export function AdminDashboard({
                                 <div
                                   role="button"
                                   tabIndex={0}
+                                  title={
+                                    dragMoveConflict && draggedTeacher
+                                      ? `Bloqueado: ${draggedTeacher.name} já tem aula em ${SEGMENTS[dragMoveConflict.segment].shortName} (${dragMoveConflict.slot.label})`
+                                      : undefined
+                                  }
                                   onClick={() => {
                                     setCellMoveTeacherId(null);
                                     setCellMoveTarget('');
@@ -2978,9 +3032,12 @@ export function AdminDashboard({
                                     }
                                   }}
                                   onDragOver={(e) => {
-                                    if (matrixDrag?.segment === matrixSegment) {
+                                    if (isValidDrop) {
                                       e.preventDefault();
+                                      e.dataTransfer.dropEffect = 'move';
                                       setMatrixDragOverKey(cellKey);
+                                    } else if (matrixDragOverKey === cellKey) {
+                                      setMatrixDragOverKey(null);
                                     }
                                   }}
                                   onDragLeave={() => {
@@ -2989,23 +3046,26 @@ export function AdminDashboard({
                                     }
                                   }}
                                   onDrop={(e) => {
+                                    if (!isValidDrop) return;
                                     e.preventDefault();
                                     handleMatrixDrop(day.key, slot.id);
                                   }}
-                                  className={`w-full min-h-[52px] rounded-xl border p-1.5 text-left transition cursor-pointer ${
-                                    isDragOver && isValidDrop
-                                      ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm'
-                                      : isValidDrop && isDraggedOfferedHere
-                                        ? 'border-emerald-400 bg-emerald-50/70 ring-2 ring-emerald-300/80'
-                                        : hasCellRoomConflict
-                                          ? 'border-rose-400 bg-rose-50/80 ring-1 ring-rose-300 hover:border-rose-500'
-                                          : hasCellTeacherOverlap
-                                            ? 'border-amber-400 bg-amber-50/80 ring-1 ring-amber-300 hover:border-amber-500'
-                                            : available.length > 0
-                                              ? 'border-slate-200 bg-white hover:border-indigo-300 hover:shadow-xs'
-                                              : isEmptySlotTrulyFree
-                                                ? 'border-emerald-200 bg-emerald-50/55 hover:bg-emerald-50 hover:border-emerald-300'
-                                                : 'border-dashed border-slate-200 bg-slate-50/40 hover:bg-slate-50'
+                                  className={`w-full min-h-[52px] rounded-xl border p-1.5 text-left transition ${
+                                    dragMoveConflict
+                                      ? 'border-rose-300 bg-rose-50/45 opacity-70 cursor-not-allowed'
+                                      : isDragOver && isValidDrop
+                                        ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm cursor-pointer'
+                                        : isValidDrop && isDraggedOfferedHere
+                                          ? 'border-emerald-400 bg-emerald-50/70 ring-2 ring-emerald-300/80 cursor-pointer'
+                                          : hasCellRoomConflict
+                                            ? 'border-rose-400 bg-rose-50/80 ring-1 ring-rose-300 hover:border-rose-500 cursor-pointer'
+                                            : hasCellTeacherOverlap
+                                              ? 'border-amber-400 bg-amber-50/80 ring-1 ring-amber-300 hover:border-amber-500 cursor-pointer'
+                                              : available.length > 0
+                                                ? 'border-slate-200 bg-white hover:border-indigo-300 hover:shadow-xs cursor-pointer'
+                                                : isEmptySlotTrulyFree
+                                                  ? 'border-emerald-200 bg-emerald-50/55 hover:bg-emerald-50 hover:border-emerald-300 cursor-pointer'
+                                                  : 'border-dashed border-slate-200 bg-slate-50/40 hover:bg-slate-50 cursor-pointer'
                                   }`}
                                 >
                                   {available.length === 0 ? (

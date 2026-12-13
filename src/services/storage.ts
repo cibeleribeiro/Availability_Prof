@@ -19,6 +19,7 @@ import {
   type TeacherRecord,
   cloneAvailability,
   createEmptyAvailability,
+  findTeacherMoveConflict,
   getOriginalAvailability,
   getOriginalSegments,
   isAvailabilityEqual,
@@ -513,6 +514,20 @@ export async function moveTeacherSlot(
   toSegment: SegmentKey = fromSegment
 ): Promise<TeacherRecord> {
   if (fromSegment === toSegment && fromDay === toDay && fromSlotId === toSlotId) {
+    return teacher;
+  }
+
+  if (
+    findTeacherMoveConflict(
+      teacher.availability,
+      fromSegment,
+      fromDay,
+      fromSlotId,
+      toSegment,
+      toDay,
+      toSlotId
+    )
+  ) {
     return teacher;
   }
 

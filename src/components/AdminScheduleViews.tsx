@@ -37,6 +37,7 @@ import {
   countTotalSlots,
   detectOverlaps,
   detectRoomConflicts,
+  findTeacherMoveConflict,
   getAllTeacherLocations,
   getCellDisplayLabel,
   getCellOverlaps,
@@ -1611,6 +1612,19 @@ function OverlaidLocationTimeline({
       if (slot.startMinutes >= band.endMin || slot.endMinutes <= band.startMin) continue;
       if (!isSlotAllowedOnDay(slot, day)) continue;
       if (drag.day === day && drag.slotId === slot.id) continue;
+      if (
+        findTeacherMoveConflict(
+          drag.teacher.availability,
+          drag.segment,
+          drag.day,
+          drag.slotId,
+          drag.segment,
+          day,
+          slot.id
+        )
+      ) {
+        continue;
+      }
       const isOffered = (origAv[drag.segment]?.[day] ?? []).includes(slot.id);
       if (restrictDragToOriginal && !isOffered) continue;
       results.push({ slot, isOffered });
@@ -1625,31 +1639,57 @@ function OverlaidLocationTimeline({
     colEl: HTMLElement
   ): { slot: TimeSlot; isOffered: boolean } | null {
     if (!timelineDrag) return null;
-    const candidates = getEligibleSlotsForBand(timelineDrag, day, band);
-    if (candidates.length === 0) return null;
+    const origAv = getOriginalAvailability(timelineDrag.teacher);
+    const allBandSlots = SEGMENTS[timelineDrag.segment].slots.filter(
+      (slot) =>
+        slot.startMinutes < band.endMin &&
+        slot.endMinutes > band.startMin &&
+        isSlotAllowedOnDay(slot, day) &&
+        !(timelineDrag.day === day && timelineDrag.slotId === slot.id)
+    );
+    if (allBandSlots.length === 0) return null;
     const rect = colEl.getBoundingClientRect();
     const hoverMin = band.startMin + Math.max(0, clientY - rect.top) / PX_PER_MIN;
 
-    let best = candidates[0];
+    let bestSlot = allBandSlots[0];
     let bestScore = Infinity;
-    for (const c of candidates) {
+    for (const slot of allBandSlots) {
       const edgeDist =
-        hoverMin >= c.slot.startMinutes && hoverMin <= c.slot.endMinutes
+        hoverMin >= slot.startMinutes && hoverMin <= slot.endMinutes
           ? 0
           : Math.min(
-              Math.abs(hoverMin - c.slot.startMinutes),
-              Math.abs(hoverMin - c.slot.endMinutes)
+              Math.abs(hoverMin - slot.startMinutes),
+              Math.abs(hoverMin - slot.endMinutes)
             );
       const midDist = Math.abs(
-        hoverMin - (c.slot.startMinutes + c.slot.endMinutes) / 2
+        hoverMin - (slot.startMinutes + slot.endMinutes) / 2
       );
       const score = edgeDist * 1000 + midDist;
       if (score < bestScore) {
         bestScore = score;
-        best = c;
+        bestSlot = slot;
       }
     }
-    return best;
+
+    if (
+      findTeacherMoveConflict(
+        timelineDrag.teacher.availability,
+        timelineDrag.segment,
+        timelineDrag.day,
+        timelineDrag.slotId,
+        timelineDrag.segment,
+        day,
+        bestSlot.id
+      )
+    ) {
+      return null;
+    }
+
+    const isOffered = (origAv[timelineDrag.segment]?.[day] ?? []).includes(bestSlot.id);
+    if (restrictDragToOriginal && !isOffered) {
+      return null;
+    }
+    return { slot: bestSlot, isOffered };
   }
 
   const visibleBands = TIMELINE_BANDS.filter((band) => {
@@ -3227,9 +3267,24 @@ export function AdminByLocationView({
                                               )[seg.key]?.[day.key] ?? []
                                             ).includes(slot.id)
                                           : false;
+                                      const dragMoveConflict =
+                                        isDraggingInThisLoc &&
+                                        locTableDrag &&
+                                        !isDragSource
+                                          ? findTeacherMoveConflict(
+                                              locTableDrag.teacher.availability,
+                                              locTableDrag.segment,
+                                              locTableDrag.day,
+                                              locTableDrag.slotId,
+                                              seg.key,
+                                              day.key,
+                                              slot.id
+                                            )
+                                          : null;
                                       const isValidDrop =
                                         isDraggingInThisLoc &&
                                         !isDragSource &&
+                                        !dragMoveConflict &&
                                         (!restrictDragToOriginal ||
                                           isDraggedOfferedHere);
                                       const isDragOver =
@@ -3240,6 +3295,11 @@ export function AdminByLocationView({
                                           <div
                                             role="button"
                                             tabIndex={0}
+                                            title={
+                                              dragMoveConflict && locTableDrag
+                                                ? `Bloqueado: ${locTableDrag.teacher.name} já possui aula em ${SEGMENTS[dragMoveConflict.segment].shortName} (${dragMoveConflict.slot.label})`
+                                                : undefined
+                                            }
                                             onClick={() =>
                                               onOpenCellModal(
                                                 seg.key,
@@ -3266,6 +3326,8 @@ export function AdminByLocationView({
                                                 if (locTableDragOverKey !== cellDropKey) {
                                                   setLocTableDragOverKey(cellDropKey);
                                                 }
+                                              } else if (locTableDragOverKey === cellDropKey) {
+                                                setLocTableDragOverKey(null);
                                               }
                                             }}
                                             onDragLeave={() => {
@@ -3289,15 +3351,17 @@ export function AdminByLocationView({
                                                 slot.id
                                               );
                                             }}
-                                            className={`w-full min-h-[48px] rounded-xl border p-1.5 text-left transition cursor-pointer ${
-                                              isDragOver && isValidDrop
-                                                ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm'
-                                                : isValidDrop && isDraggedOfferedHere
-                                                  ? 'border-emerald-400 bg-emerald-50/75 ring-2 ring-emerald-300/80'
-                                                  : isValidDrop
-                                                    ? 'border-indigo-300 bg-indigo-50/40 ring-1 ring-indigo-200'
-                                                    : hasRoomConflict
-                                                      ? 'border-rose-400 bg-rose-50/85 ring-1 ring-rose-300'
+                                            className={`w-full min-h-[48px] rounded-xl border p-1.5 text-left transition ${
+                                              dragMoveConflict
+                                                ? 'border-rose-300 bg-rose-50/45 opacity-70 cursor-not-allowed'
+                                                : isDragOver && isValidDrop
+                                                  ? 'border-emerald-500 bg-emerald-100 ring-2 ring-emerald-400 shadow-sm cursor-pointer'
+                                                  : isValidDrop && isDraggedOfferedHere
+                                                    ? 'border-emerald-400 bg-emerald-50/75 ring-2 ring-emerald-300/80 cursor-pointer'
+                                                    : isValidDrop
+                                                      ? 'border-indigo-300 bg-indigo-50/40 ring-1 ring-indigo-200 cursor-pointer'
+                                                      : hasRoomConflict
+                                                        ? 'border-rose-400 bg-rose-50/85 ring-1 ring-rose-300 cursor-pointer'
                                                       : hasTeacherOverlapInCell
                                                         ? 'border-amber-400 bg-amber-50/80 ring-1 ring-amber-300'
                                                         : teachersInSlot.length > 0

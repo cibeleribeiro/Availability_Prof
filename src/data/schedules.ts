@@ -917,6 +917,49 @@ export function slotsOverlap(a: TimeSlot, b: TimeSlot): boolean {
   return a.startMinutes < b.endMinutes && b.startMinutes < a.endMinutes;
 }
 
+export interface TeacherMoveConflict {
+  segment: SegmentKey;
+  slot: TimeSlot;
+}
+
+/**
+ * Verifica se o professor já possui outra aula vinculada (no mesmo horário exato
+ * ou em horário sobreposto em qualquer segmento) no destino desejado,
+ * desconsiderando apenas a aula de origem que está sendo movimentada.
+ */
+export function findTeacherMoveConflict(
+  availability: AvailabilityMap,
+  fromSegment: SegmentKey,
+  fromDay: DayKey,
+  fromSlotId: string,
+  toSegment: SegmentKey,
+  toDay: DayKey,
+  toSlotId: string
+): TeacherMoveConflict | null {
+  if (fromSegment === toSegment && fromDay === toDay && fromSlotId === toSlotId) {
+    return null;
+  }
+  const targetSlot = SEGMENTS[toSegment].slots.find((s) => s.id === toSlotId);
+  if (!targetSlot) return null;
+
+  for (const seg of SEGMENT_LIST) {
+    const dayIds = availability[seg.key]?.[toDay] ?? [];
+    for (const existingId of dayIds) {
+      if (seg.key === fromSegment && toDay === fromDay && existingId === fromSlotId) {
+        continue;
+      }
+      if (seg.key === toSegment && existingId === toSlotId) {
+        return { segment: seg.key, slot: targetSlot };
+      }
+      const existingSlot = seg.slots.find((s) => s.id === existingId);
+      if (existingSlot && slotsOverlap(existingSlot, targetSlot)) {
+        return { segment: seg.key, slot: existingSlot };
+      }
+    }
+  }
+  return null;
+}
+
 export function detectOverlaps(
   availability: AvailabilityMap,
   activeSegments: SegmentKey[]
