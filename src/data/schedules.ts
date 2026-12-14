@@ -303,11 +303,10 @@ export function isNoRoomLocation(tag?: string | null): boolean {
     .toLowerCase();
   return (
     !norm ||
-    norm === 'sem sala' ||
+    /^sem (?:sala|local)(?:\s*[-–—]?\s*\d+)?$/.test(norm) ||
     norm === 'sem sala definida' ||
     norm === 'sem sala de aula' ||
     norm === 'sem sala de aula definida' ||
-    norm === 'sem local' ||
     norm === 'sem local definido' ||
     norm === 'sem local de aula' ||
     norm === 'sem local de aula definido' ||
