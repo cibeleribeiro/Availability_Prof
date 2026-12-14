@@ -1810,6 +1810,7 @@ export interface CloudAdminPreferences {
   cellLabelMode?: 'teacher' | 'subject';
   cellColorMode?: 'subject' | 'location';
   showFreeSpaces?: boolean;
+  showWithoutGroup?: boolean;
   updatedAt?: string;
 }
 

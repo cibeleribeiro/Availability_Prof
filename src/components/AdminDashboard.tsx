@@ -188,6 +188,7 @@ export function AdminDashboard({
     cellLabelMode?: CellLabelMode;
     cellColorMode?: CellColorMode;
     showFreeSpaces?: boolean;
+    showWithoutGroup?: boolean;
   }>(() => {
     try {
       const raw = localStorage.getItem('gradedocente_admin_prefs_v1');
@@ -358,6 +359,9 @@ export function AdminDashboard({
   const [showFreeSpaces, setShowFreeSpaces] = useState<boolean>(
     adminPrefsInit.showFreeSpaces ?? true
   );
+  const [showWithoutGroup, setShowWithoutGroup] = useState<boolean>(
+    adminPrefsInit.showWithoutGroup ?? true
+  );
 
   const applyingCloudPrefsRef = useRef(false);
   const prefsReadyToPushRef = useRef(false);
@@ -376,6 +380,9 @@ export function AdminDashboard({
       if (cloudPrefs.cellColorMode) setCellColorMode(cloudPrefs.cellColorMode);
       if (typeof cloudPrefs.showFreeSpaces === 'boolean') {
         setShowFreeSpaces(cloudPrefs.showFreeSpaces);
+      }
+      if (typeof cloudPrefs.showWithoutGroup === 'boolean') {
+        setShowWithoutGroup(cloudPrefs.showWithoutGroup);
       }
       window.setTimeout(() => {
         applyingCloudPrefsRef.current = false;
@@ -399,6 +406,7 @@ export function AdminDashboard({
           cellLabelMode,
           cellColorMode,
           showFreeSpaces,
+          showWithoutGroup,
         })
       );
     } catch {
@@ -415,6 +423,7 @@ export function AdminDashboard({
         cellLabelMode,
         cellColorMode,
         showFreeSpaces,
+        showWithoutGroup,
       }).catch((err) => {
         console.error('Erro ao salvar preferências na nuvem:', err);
       });
@@ -1157,6 +1166,17 @@ export function AdminDashboard({
         ) {
           return false;
         }
+        if (
+          !showWithoutGroup &&
+          !getSlotGroup(
+            t,
+            selectedCellRef.segment,
+            selectedCellRef.day,
+            selectedCellRef.slotId
+          ).trim()
+        ) {
+          return false;
+        }
         if (q) {
           const allLocs = getAllTeacherLocations(t);
           const matchesQuery =
@@ -1196,6 +1216,7 @@ export function AdminDashboard({
     searchQuery,
     selectedAgrupadas,
     selectedGrupos,
+    showWithoutGroup,
   ]);
 
   const allRoomConflicts = useMemo(
@@ -1318,6 +1339,21 @@ export function AdminDashboard({
       ) {
         return false;
       }
+      if (!showWithoutGroup) {
+        const activeMatrixSlots = DAYS.flatMap((d) =>
+          (t.availability[matrixSegment]?.[d.key] ?? []).map((slotId) => ({
+            day: d.key,
+            slotId,
+          }))
+        );
+        const hasGroupedSlot =
+          activeMatrixSlots.length > 0
+            ? activeMatrixSlots.some(
+                (s) => getSlotGroup(t, matrixSegment, s.day, s.slotId).trim().length > 0
+              )
+            : (t.groups ?? []).some((g) => g.trim().length > 0);
+        if (!hasGroupedSlot) return false;
+      }
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -1333,6 +1369,7 @@ export function AdminDashboard({
     locationFilter,
     selectedAgrupadas,
     selectedGrupos,
+    showWithoutGroup,
   ]);
 
   function handleUnlock(e: React.FormEvent) {
@@ -3267,6 +3304,18 @@ export function AdminDashboard({
                   />
                   <span>Restringir arrastar à oferta</span>
                 </label>
+                <label
+                  className="no-print inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none"
+                  title="Quando marcado, mostra também disponibilidades de professores que ainda não estão vinculados a nenhuma turma/agrupada ou grupo."
+                >
+                  <input
+                    type="checkbox"
+                    checked={showWithoutGroup}
+                    onChange={(e) => setShowWithoutGroup(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>Mostrar sem turma/grupo</span>
+                </label>
                 <span
                   className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${currentMatrixSegment.badgeClasses}`}
                 >
@@ -3465,7 +3514,10 @@ export function AdminDashboard({
                                   slot.id,
                                   selectedAgrupadas,
                                   selectedGrupos
-                                )
+                                ) &&
+                                (showWithoutGroup ||
+                                  getSlotGroup(t, matrixSegment, day.key, slot.id).trim().length >
+                                    0)
                             );
 
                             const cellRoomConflicts =
@@ -4070,6 +4122,8 @@ export function AdminDashboard({
           cellColorMode={cellColorMode}
           restrictDragToOriginal={restrictDragToOriginal}
           onChangeRestrictDragToOriginal={setRestrictDragToOriginal}
+          showWithoutGroup={showWithoutGroup}
+          onChangeShowWithoutGroup={setShowWithoutGroup}
           onMoveTeacherSlot={handleMoveTeacherSlotFromView}
           onCreateLocationTag={handleCreateLocationTag}
           onRenameLocationTag={handleRenameLocationTag}

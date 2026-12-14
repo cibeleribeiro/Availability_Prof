@@ -1560,6 +1560,7 @@ function OverlaidLocationTimeline({
   cellLabelMode,
   cellColorMode,
   restrictDragToOriginal,
+  showWithoutGroup = true,
   selectedAgrupadas = [],
   selectedGrupos = [],
   onMoveTeacherSlot,
@@ -1575,6 +1576,7 @@ function OverlaidLocationTimeline({
   cellLabelMode: CellLabelMode;
   cellColorMode: CellColorMode;
   restrictDragToOriginal: boolean;
+  showWithoutGroup?: boolean;
   selectedAgrupadas?: string[];
   selectedGrupos?: string[];
   onMoveTeacherSlot: (
@@ -1619,6 +1621,12 @@ function OverlaidLocationTimeline({
           const ids = t.availability[seg.key]?.[day.key] ?? [];
           for (const id of ids) {
             if (!teacherSlotMatchesLocation(t, locationKey, seg.key, day.key, id)) {
+              continue;
+            }
+            if (
+              !showWithoutGroup &&
+              !getSlotGroup(t, seg.key, day.key, id).trim()
+            ) {
               continue;
             }
             if (
@@ -2272,6 +2280,8 @@ interface AdminByLocationViewProps {
   cellColorMode: CellColorMode;
   restrictDragToOriginal: boolean;
   onChangeRestrictDragToOriginal: (value: boolean) => void;
+  showWithoutGroup?: boolean;
+  onChangeShowWithoutGroup?: (value: boolean) => void;
   onMoveTeacherSlot: (
     teacher: TeacherRecord,
     fromSegment: SegmentKey,
@@ -2320,6 +2330,8 @@ export function AdminByLocationView({
   cellColorMode,
   restrictDragToOriginal,
   onChangeRestrictDragToOriginal,
+  showWithoutGroup = true,
+  onChangeShowWithoutGroup,
   onMoveTeacherSlot,
   onCreateLocationTag,
   onRenameLocationTag,
@@ -2388,7 +2400,9 @@ export function AdminByLocationView({
                 slotId,
                 activeAgrupadas,
                 activeGrupos
-              )
+              ) &&
+              (showWithoutGroup ||
+                getSlotGroup(t, segKey, day.key, slotId).trim().length > 0)
             ) {
               c += 1;
             }
@@ -2406,7 +2420,7 @@ export function AdminByLocationView({
             (l) => l.toLowerCase() === low
           );
           if (!hasLoc) return false;
-          if (!hasGroupFilter) return true;
+          if (!hasGroupFilter && showWithoutGroup) return true;
           return countLocSlotsForTeacher(t, tag) > 0;
         })
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -2429,7 +2443,7 @@ export function AdminByLocationView({
           getAllTeacherLocations(t).length === 0 ||
           countLocSlotsForTeacher(t, '__none__') > 0;
         if (!matchesNone) return false;
-        if (!hasGroupFilter) return true;
+        if (!hasGroupFilter && showWithoutGroup) return true;
         return countLocSlotsForTeacher(t, '__none__') > 0;
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -2447,11 +2461,11 @@ export function AdminByLocationView({
     }
 
     return groups;
-  }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos]);
+  }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos, showWithoutGroup]);
 
   const displayedGroups = useMemo(() => {
     if (selectedLocation === 'all') {
-      if (hasGroupFilter) {
+      if (hasGroupFilter || !showWithoutGroup) {
         return locationGroups.filter((g) => g.totalSlots > 0);
       }
       // Ao ver todos os locais, exibe primeiro os que possuem professores vinculados
@@ -2461,7 +2475,7 @@ export function AdminByLocationView({
     return locationGroups.filter(
       (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
     );
-  }, [locationGroups, selectedLocation, hasGroupFilter]);
+  }, [locationGroups, selectedLocation, hasGroupFilter, showWithoutGroup]);
 
   const segmentsToInspect = useMemo(
     () =>
@@ -2610,6 +2624,20 @@ export function AdminByLocationView({
               />
               <span>Restringir arrastar à oferta</span>
             </label>
+            {onChangeShowWithoutGroup && (
+              <label
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer select-none"
+                title="Quando marcado, mostra também disponibilidades de professores que ainda não estão vinculados a nenhuma turma/agrupada ou grupo."
+              >
+                <input
+                  type="checkbox"
+                  checked={showWithoutGroup}
+                  onChange={(e) => onChangeShowWithoutGroup(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <span>Mostrar sem turma/grupo</span>
+              </label>
+            )}
 
             <button
               type="button"
@@ -2927,7 +2955,9 @@ export function AdminByLocationView({
                             slot.id,
                             activeAgrupadas,
                             activeGrupos
-                          )
+                          ) &&
+                          (showWithoutGroup ||
+                            getSlotGroup(t, seg.key, d.key, slot.id).trim().length > 0)
                       )
                     )
                   );
@@ -3154,6 +3184,7 @@ export function AdminByLocationView({
                     cellLabelMode={cellLabelMode}
                     cellColorMode={cellColorMode}
                     restrictDragToOriginal={restrictDragToOriginal}
+                    showWithoutGroup={showWithoutGroup}
                     selectedAgrupadas={activeAgrupadas}
                     selectedGrupos={activeGrupos}
                     onMoveTeacherSlot={onMoveTeacherSlot}
@@ -3336,7 +3367,10 @@ export function AdminByLocationView({
                                             slot.id,
                                             activeAgrupadas,
                                             activeGrupos
-                                          )
+                                          ) &&
+                                          (showWithoutGroup ||
+                                            getSlotGroup(t, seg.key, day.key, slot.id).trim()
+                                              .length > 0)
                                       );
 
                                       const crossDiffTeacherConflicts =
