@@ -216,8 +216,6 @@ export function AdminDashboard({
   const [, setCustomLocationTags] = useState<string[]>([]);
   const [editingTagsTeacherId, setEditingTagsTeacherId] = useState<string | null>(null);
   const [editingGroupsTeacherId, setEditingGroupsTeacherId] = useState<string | null>(null);
-  const [cellTagTeacherId, setCellTagTeacherId] = useState<string | null>(null);
-  const [cellGroupTeacherId, setCellGroupTeacherId] = useState<string | null>(null);
   const [newGlobalTag, setNewGlobalTag] = useState('');
   const [locMenuOpen, setLocMenuOpen] = useState(false);
   const locMenuRef = useRef<HTMLDivElement | null>(null);
@@ -468,6 +466,9 @@ export function AdminDashboard({
     day: DayKey;
     slotId: string;
     preferredLocation?: string;
+    locationKeyFilter?: string;
+    focusTeacherId?: string;
+    useFilters?: boolean;
   } | null>(null);
   const [manageTeacherId, setManageTeacherId] = useState<string | null>(null);
 
@@ -1100,7 +1101,7 @@ export function AdminDashboard({
     const slot = seg.slots.find((s) => s.id === selectedCellRef.slotId);
     if (!slot) return null;
 
-    const availableTeachers = teachers.filter(
+    const slotTeachersAll = teachers.filter(
       (t) =>
         t.segments.includes(selectedCellRef.segment) &&
         (t.availability[selectedCellRef.segment]?.[selectedCellRef.day] ?? []).includes(
@@ -1108,13 +1109,73 @@ export function AdminDashboard({
         )
     );
 
+    const q = selectedCellRef.useFilters ? searchQuery.trim().toLowerCase() : '';
+    const cellTeachers = slotTeachersAll.filter((t) => {
+      if (
+        selectedCellRef.locationKeyFilter &&
+        !teacherSlotMatchesLocation(
+          t,
+          selectedCellRef.locationKeyFilter,
+          selectedCellRef.segment,
+          selectedCellRef.day,
+          selectedCellRef.slotId
+        )
+      ) {
+        return false;
+      }
+      if (selectedCellRef.useFilters) {
+        if (
+          !slotMatchesAgrupadaGrupoFilter(
+            t,
+            selectedCellRef.segment,
+            selectedCellRef.day,
+            selectedCellRef.slotId,
+            selectedAgrupadas,
+            selectedGrupos
+          )
+        ) {
+          return false;
+        }
+        if (q) {
+          const allLocs = getAllTeacherLocations(t);
+          const matchesQuery =
+            t.name.toLowerCase().includes(q) ||
+            t.subjects.toLowerCase().includes(q) ||
+            allLocs.some((l) => l.toLowerCase().includes(q)) ||
+            (t.groups ?? []).some((g) => g.toLowerCase().includes(q));
+          if (!matchesQuery) return false;
+        }
+      }
+      return true;
+    });
+
+    const focusedTeacher = selectedCellRef.focusTeacherId
+      ? slotTeachersAll.find((t) => t.id === selectedCellRef.focusTeacherId)
+      : undefined;
+
+    const displayedTeachers = selectedCellRef.focusTeacherId
+      ? focusedTeacher
+        ? [focusedTeacher]
+        : []
+      : cellTeachers;
+
     return {
       segment: selectedCellRef.segment,
       day: selectedCellRef.day,
       slot,
-      availableTeachers,
+      cellTeachers,
+      availableTeachers: displayedTeachers,
+      isFocusedSingleTeacher: Boolean(selectedCellRef.focusTeacherId),
+      locationKeyFilter: selectedCellRef.locationKeyFilter,
+      preferredLocation: selectedCellRef.preferredLocation,
     };
-  }, [selectedCellRef, teachers]);
+  }, [
+    selectedCellRef,
+    teachers,
+    searchQuery,
+    selectedAgrupadas,
+    selectedGrupos,
+  ]);
 
   const allRoomConflicts = useMemo(
     () => detectRoomConflicts(teachers),
@@ -3438,22 +3499,56 @@ export function AdminDashboard({
                                     setCellMoveTeacherId(null);
                                     setCellMoveTarget('');
                                     setCellAddTeacherId('');
-                                    setCellAddLocation('');
+                                    setCellAddLocation(
+                                      locationFilter !== 'all' && locationFilter !== '__none__'
+                                        ? locationFilter
+                                        : ''
+                                    );
                                     setSelectedCellRef({
                                       segment: matrixSegment,
                                       day: day.key,
                                       slotId: slot.id,
+                                      useFilters: true,
+                                      ...(locationFilter !== 'all'
+                                        ? {
+                                            preferredLocation:
+                                              locationFilter === '__none__'
+                                                ? undefined
+                                                : locationFilter,
+                                            locationKeyFilter:
+                                              locationFilter === '__none__'
+                                                ? '__unassigned__'
+                                                : locationFilter,
+                                          }
+                                        : {}),
                                     });
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter' || e.key === ' ') {
                                       e.preventDefault();
                                       setCellAddTeacherId('');
-                                      setCellAddLocation('');
+                                      setCellAddLocation(
+                                        locationFilter !== 'all' && locationFilter !== '__none__'
+                                          ? locationFilter
+                                          : ''
+                                      );
                                       setSelectedCellRef({
                                         segment: matrixSegment,
                                         day: day.key,
                                         slotId: slot.id,
+                                        useFilters: true,
+                                        ...(locationFilter !== 'all'
+                                          ? {
+                                              preferredLocation:
+                                                locationFilter === '__none__'
+                                                  ? undefined
+                                                  : locationFilter,
+                                              locationKeyFilter:
+                                                locationFilter === '__none__'
+                                                  ? '__unassigned__'
+                                                  : locationFilter,
+                                            }
+                                          : {}),
                                       });
                                     }
                                   }}
@@ -3633,10 +3728,8 @@ export function AdminDashboard({
                                                 e.stopPropagation();
                                                 hideTeacherLocationTip();
                                                 setCellMoveTeacherId(null);
-                                                setCellTagTeacherId(null);
-                                                setCellGroupTeacherId(null);
                                                 setCellSlotLocTeacherId(null);
-                                                setCellSiglaTeacherId(t.id);
+                                                setCellSiglaTeacherId(null);
                                                 setCellMoveTarget('');
                                                 setCellAddTeacherId('');
                                                 setCellAddLocation('');
@@ -3644,6 +3737,20 @@ export function AdminDashboard({
                                                   segment: matrixSegment,
                                                   day: day.key,
                                                   slotId: slot.id,
+                                                  focusTeacherId: t.id,
+                                                  useFilters: true,
+                                                  ...(locationFilter !== 'all'
+                                                    ? {
+                                                        preferredLocation:
+                                                          locationFilter === '__none__'
+                                                            ? undefined
+                                                            : locationFilter,
+                                                        locationKeyFilter:
+                                                          locationFilter === '__none__'
+                                                            ? '__unassigned__'
+                                                            : locationFilter,
+                                                      }
+                                                    : {}),
                                                 });
                                               }}
                                               className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${
@@ -3811,16 +3918,23 @@ export function AdminDashboard({
             day,
             slotId,
             preferredLocation,
-            preferredTeacherId
+            preferredTeacherId,
+            options
           ) => {
             setCellMoveTeacherId(null);
-            setCellTagTeacherId(null);
-            setCellGroupTeacherId(null);
             setCellSiglaTeacherId(null);
             setCellMoveTarget('');
             setCellAddTeacherId(preferredTeacherId ?? '');
             setCellAddLocation(preferredLocation ?? '');
-            setSelectedCellRef({ segment, day, slotId, preferredLocation });
+            setSelectedCellRef({
+              segment,
+              day,
+              slotId,
+              preferredLocation,
+              focusTeacherId: options?.focusTeacherId,
+              locationKeyFilter: options?.locationKeyFilter,
+              useFilters: options?.useFilters,
+            });
           }}
           onOpenTeacherModal={(teacherId) => setManageTeacherId(teacherId)}
           onResetTeacher={handleResetTeacher}
@@ -3853,15 +3967,28 @@ export function AdminDashboard({
           onCreateLocationTag={handleCreateLocationTag}
           onRenameLocationTag={handleRenameLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}
-          onOpenCellModal={(segment, day, slotId, preferredLocation) => {
+          onOpenCellModal={(
+            segment,
+            day,
+            slotId,
+            preferredLocation,
+            preferredTeacherId,
+            options
+          ) => {
             setCellMoveTeacherId(null);
-            setCellTagTeacherId(null);
-            setCellGroupTeacherId(null);
             setCellSiglaTeacherId(null);
             setCellMoveTarget('');
-            setCellAddTeacherId('');
+            setCellAddTeacherId(preferredTeacherId ?? '');
             setCellAddLocation(preferredLocation ?? '');
-            setSelectedCellRef({ segment, day, slotId, preferredLocation });
+            setSelectedCellRef({
+              segment,
+              day,
+              slotId,
+              preferredLocation,
+              focusTeacherId: options?.focusTeacherId,
+              locationKeyFilter: options?.locationKeyFilter,
+              useFilters: options?.useFilters,
+            });
           }}
           onSelectTeacherView={(teacherId) => {
             hideTeacherLocationTip();
@@ -4674,13 +4801,23 @@ export function AdminDashboard({
             className="w-full max-w-xl rounded-2xl bg-white shadow-xl border border-slate-200 overflow-hidden flex flex-col max-h-[88vh]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-slate-50">
-              <div>
-                <span
-                  className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${SEGMENTS[selectedCellData.segment].badgeClasses}`}
-                >
-                  {SEGMENTS[selectedCellData.segment].name}
-                </span>
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 bg-slate-50">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${SEGMENTS[selectedCellData.segment].badgeClasses}`}
+                  >
+                    {SEGMENTS[selectedCellData.segment].name}
+                  </span>
+                  {selectedCellData.locationKeyFilter && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <MapPin className="h-3 w-3 shrink-0" />
+                      {selectedCellData.locationKeyFilter === '__unassigned__'
+                        ? 'Sem local definido'
+                        : selectedCellData.locationKeyFilter}
+                    </span>
+                  )}
+                </div>
                 <h3 className="mt-1 text-base font-bold text-slate-900">
                   {getDayLabel(selectedCellData.day)} • {selectedCellData.slot.label}
                 </h3>
@@ -4690,30 +4827,61 @@ export function AdminDashboard({
                   </p>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCellRef(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedCellData.isFocusedSingleTeacher &&
+                  selectedCellData.cellTeachers.length >
+                    selectedCellData.availableTeachers.length && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCellMoveTeacherId(null);
+                        setCellSiglaTeacherId(null);
+                        setCellSlotLocTeacherId(null);
+                        setSelectedCellRef((prev) =>
+                          prev ? { ...prev, focusTeacherId: undefined } : null
+                        );
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+                    >
+                      Ver toda a célula ({selectedCellData.cellTeachers.length})
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCellRef(null)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3 flex-1">
-              {/* Alerta se 2+ professores diferentes compartilham a mesma sala neste horário (inclusive entre segmentos) */}
+              {/* Alerta apenas de conflito envolvendo esta célula */}
               {(() => {
+                const visibleIds = new Set(
+                  selectedCellData.availableTeachers.map((t) => t.id)
+                );
                 const cellRoomConflicts = getCellRoomConflicts(
                   allRoomConflicts,
                   selectedCellData.segment,
                   selectedCellData.day,
                   selectedCellData.slot.id
+                ).filter(
+                  (rc) =>
+                    (visibleIds.has(rc.teacherA.id) ||
+                      visibleIds.has(rc.teacherB.id)) &&
+                    (!selectedCellData.locationKeyFilter ||
+                      selectedCellData.locationKeyFilter === '__unassigned__' ||
+                      rc.location.toLowerCase() ===
+                        selectedCellData.locationKeyFilter.toLowerCase())
                 );
                 if (cellRoomConflicts.length === 0) return null;
                 return (
                   <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-950 space-y-1">
                     <div className="font-bold flex items-center gap-1.5">
                       <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
-                      Conflito de mesma sala por professores diferentes neste horário:
+                      Conflito de mesma sala nesta célula:
                     </div>
                     {cellRoomConflicts.map((rc, idx) => (
                       <div key={`${rc.location}-${rc.teacherA.id}-${rc.teacherB.id}-${idx}`} className="pl-5 text-[11px]">
@@ -4727,73 +4895,11 @@ export function AdminDashboard({
                 );
               })()}
 
-              {allAvailableLocationTags.length > 0 &&
-                (() => {
-                  const modalOccupancy = getSlotLocationOccupancy(
-                    teachers,
-                    allAvailableLocationTags,
-                    selectedCellData.day,
-                    selectedCellData.slot,
-                    selectedCellData.segment
-                  );
-                  return (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-emerald-950">
-                          Espaços livres neste horário ({modalOccupancy.free.length}/
-                          {allAvailableLocationTags.length})
-                        </span>
-                        <span className="text-[10px] text-emerald-800">
-                          Verificado em todos os segmentos sobrepostos
-                        </span>
-                      </div>
-                      {modalOccupancy.free.length === 0 ? (
-                        <div className="inline-flex items-center gap-1 rounded-lg bg-rose-100 border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-800">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                          Nenhum espaço livre cadastrado neste horário
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {modalOccupancy.free.map((loc) => (
-                            <span
-                              key={loc}
-                              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-                            >
-                              ✓ {loc}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {modalOccupancy.occupiedElsewhere.length > 0 && (
-                        <div className="pt-1 border-t border-emerald-200/70 space-y-1">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-800">
-                            Ocupados em outros segmentos neste mesmo horário:
-                          </div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {modalOccupancy.occupiedElsewhere.map((item) => (
-                              <span
-                                key={item.location}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] text-amber-900"
-                              >
-                                <strong>{item.location}:</strong>
-                                {item.occupants
-                                  .map(
-                                    (occ) =>
-                                      `${occ.teacher.name.split(' ')[0]} (${SEGMENTS[occ.segment].shortName} ${occ.slot.label})`
-                                  )
-                                  .join(', ')}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
               {selectedCellData.availableTeachers.length === 0 ? (
                 <p className="text-sm text-slate-500 text-center py-5">
-                  Nenhum professor alocado neste horário. Use o seletor abaixo para adicionar.
+                  {selectedCellData.isFocusedSingleTeacher
+                    ? 'Esta aula não está mais alocada nesta célula.'
+                    : 'Nenhum professor alocado nesta célula. Use o seletor abaixo para adicionar.'}
                 </p>
               ) : (
                 selectedCellData.availableTeachers.map((t) => {
@@ -4803,8 +4909,6 @@ export function AdminDashboard({
                   ).includes(selectedCellData.slot.id);
                   const modified = isTeacherModifiedByAdmin(t);
                   const isMovingThis = cellMoveTeacherId === t.id;
-                  const isTaggingThis = cellTagTeacherId === t.id;
-                  const isEditingGroupThis = cellGroupTeacherId === t.id;
                   const isEditingSiglaThis = cellSiglaTeacherId === t.id;
                   const isEditingSlotLocThis = cellSlotLocTeacherId === t.id;
                   const tLocations = t.locations ?? [];
@@ -4888,7 +4992,7 @@ export function AdminDashboard({
                   return (
                     <div
                       key={t.id}
-                      className={`rounded-xl border p-3.5 space-y-2 ${
+                      className={`rounded-xl border p-3.5 space-y-2.5 ${
                         tRoomConflicts.length > 0
                           ? 'border-rose-300 bg-rose-50/20'
                           : tOverlaps.length > 0
@@ -4920,17 +5024,25 @@ export function AdminDashboard({
                             )}
                             {t.name}
                           </span>
-                          {slotGroup && (
-                            <span className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white">
-                              {slotGroup}
-                            </span>
-                          )}
+                          {slotGroup && <GroupTagBadge value={slotGroup} size="sm" />}
                           <span
                             className={`rounded-full border px-2 py-0.5 text-[11px] font-bold ${
                               getSubjectColorTheme(t.subjects).badge
                             }`}
                           >
                             {t.subjects}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                              primaryLocTheme
+                                ? primaryLocTheme.badge
+                                : 'border-slate-200 bg-slate-50 text-slate-600'
+                            }`}
+                          >
+                            <MapPin className="h-3 w-3 shrink-0" />
+                            {effectiveSlotLocs.length > 0
+                              ? effectiveSlotLocs.join(', ')
+                              : 'Sem local definido'}
                           </span>
                           {!offeredThisSlot && (
                             <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
@@ -4950,120 +5062,6 @@ export function AdminDashboard({
                           Abrir grade completa →
                         </button>
                       </div>
-
-                      {/* Tags de Local de Aula e Grupos do professor */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {tLocations.length > 0 ? (
-                          tLocations.map((loc) => (
-                            <span
-                              key={loc}
-                              className={`inline-flex items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-[10px] font-semibold ${getLocationTagClasses(loc, allAvailableLocationTags)}`}
-                            >
-                              <MapPin className="h-2.5 w-2.5 shrink-0" />
-                              <span>{loc}</span>
-                              <button
-                                type="button"
-                                title={`Excluir local "${loc}" de ${t.name}`}
-                                onClick={() =>
-                                  handleChangeTeacherLocations(
-                                    t,
-                                    tLocations.filter(
-                                      (item) => item.toLowerCase() !== loc.toLowerCase()
-                                    )
-                                  )
-                                }
-                                className="ml-0.5 rounded-full p-0.5 hover:bg-black/15 transition cursor-pointer"
-                              >
-                                <X className="h-2.5 w-2.5" />
-                              </button>
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            Sem local de aula definido
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCellTagTeacherId(isTaggingThis ? null : t.id);
-                            if (!isTaggingThis) {
-                              setCellMoveTeacherId(null);
-                              setCellGroupTeacherId(null);
-                              setCellSiglaTeacherId(null);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
-                            isTaggingThis
-                              ? 'border-indigo-400 bg-indigo-100 text-indigo-900'
-                              : 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                          }`}
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                          {isTaggingThis ? 'Fechar' : 'Adicionar local'}
-                        </button>
-
-                        <span className="text-slate-300">|</span>
-
-                        {tGroups.length > 0 ? (
-                          tGroups.map((grp) => (
-                            <span
-                              key={grp}
-                              className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 pl-2 pr-1 py-0.5 text-[10px] font-bold text-white"
-                            >
-                              <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                              <span>{grp}</span>
-                              <button
-                                type="button"
-                                title={`Remover grupo "${grp}" de ${t.name}`}
-                                onClick={() =>
-                                  handleChangeTeacherGroups(
-                                    t,
-                                    tGroups.filter(
-                                      (item) => item.toLowerCase() !== grp.toLowerCase()
-                                    )
-                                  )
-                                }
-                                className="ml-0.5 rounded p-0.5 hover:bg-white/20 transition cursor-pointer"
-                              >
-                                <X className="h-2.5 w-2.5" />
-                              </button>
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            Sem grupo no prof.
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCellGroupTeacherId(isEditingGroupThis ? null : t.id);
-                            if (!isEditingGroupThis) {
-                              setCellMoveTeacherId(null);
-                              setCellTagTeacherId(null);
-                              setCellSiglaTeacherId(null);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
-                            isEditingGroupThis
-                              ? 'border-slate-900 bg-slate-900 text-white'
-                              : 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
-                          }`}
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                          {isEditingGroupThis ? 'Fechar' : 'Adicionar grupo'}
-                        </button>
-                      </div>
-
-                      {t.contact && (
-                        <div className="text-xs text-slate-500">Contato: {t.contact}</div>
-                      )}
-                      {t.notes && (
-                        <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2">
-                          {t.notes}
-                        </div>
-                      )}
                       {tRoomConflicts.length > 0 && (
                         <div className="text-[11px] font-medium text-rose-900 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 space-y-0.5">
                           <div className="font-bold flex items-center gap-1.5">
@@ -5097,36 +5095,13 @@ export function AdminDashboard({
                         </div>
                       )}
 
-                      {/* Ações da coordenação na célula */}
+                      {/* Ações da coordenação nesta célula */}
                       <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCellGroupTeacherId(isEditingGroupThis ? null : t.id);
-                            if (!isEditingGroupThis) {
-                              setCellTagTeacherId(null);
-                              setCellSiglaTeacherId(null);
-                              setCellMoveTeacherId(null);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                            isEditingGroupThis || tGroups.length > 0
-                              ? 'border-slate-900 bg-slate-900 text-white'
-                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Tag className="h-3 w-3" />
-                          {tGroups.length > 0
-                            ? `Grupo(s) prof.: ${tGroups.join(', ')}`
-                            : 'Grupo do professor'}
-                        </button>
                         <button
                           type="button"
                           onClick={() => {
                             setCellSiglaTeacherId(isEditingSiglaThis ? null : t.id);
                             if (!isEditingSiglaThis) {
-                              setCellTagTeacherId(null);
-                              setCellGroupTeacherId(null);
                               setCellSlotLocTeacherId(null);
                               setCellMoveTeacherId(null);
                             }
@@ -5134,13 +5109,15 @@ export function AdminDashboard({
                           className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                             isEditingSiglaThis || explicitSlotGroup
                               ? 'border-indigo-700 bg-indigo-700 text-white'
-                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              : slotGroup
+                                ? 'border-slate-900 bg-slate-900 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                           }`}
                         >
                           <Tag className="h-3 w-3" />
-                          {explicitSlotGroup
-                            ? `Nesta aula: ${explicitSlotGroup}`
-                            : 'Sigla desta aula'}
+                          {slotGroup
+                            ? `Grupo desta aula: ${slotGroup}`
+                            : 'Definir Agrupada / Grupo'}
                         </button>
                         <div
                           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
@@ -5148,7 +5125,7 @@ export function AdminDashboard({
                               ? 'border-emerald-700 bg-emerald-700 text-white'
                               : 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
                           }`}
-                          title="Escolha a sala específica deste professor apenas para este horário"
+                          title="Escolha a sala específica deste professor apenas para esta célula"
                         >
                           <MapPin className="h-3 w-3 shrink-0" />
                           <span>Sala:</span>
@@ -5158,8 +5135,6 @@ export function AdminDashboard({
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__new__') {
-                                setCellTagTeacherId(null);
-                                setCellGroupTeacherId(null);
                                 setCellSiglaTeacherId(null);
                                 setCellMoveTeacherId(null);
                                 setCellSlotLocTeacherId(t.id);
@@ -5197,13 +5172,11 @@ export function AdminDashboard({
                           onClick={() => {
                             setCellSlotLocTeacherId(isEditingSlotLocThis ? null : t.id);
                             if (!isEditingSlotLocThis) {
-                              setCellTagTeacherId(null);
-                              setCellGroupTeacherId(null);
                               setCellSiglaTeacherId(null);
                               setCellMoveTeacherId(null);
                             }
                           }}
-                          title="Mais opções de sala específica para este horário"
+                          title="Mais opções de sala específica para esta célula"
                           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
                             isEditingSlotLocThis
                               ? 'border-emerald-700 bg-emerald-700 text-white'
@@ -5215,34 +5188,13 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={() => {
-                            setCellTagTeacherId(isTaggingThis ? null : t.id);
-                            if (!isTaggingThis) {
-                              setCellMoveTeacherId(null);
-                              setCellGroupTeacherId(null);
-                              setCellSiglaTeacherId(null);
-                              setCellSlotLocTeacherId(null);
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                            isTaggingThis
-                              ? 'border-indigo-400 bg-indigo-100 text-indigo-900'
-                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <MapPin className="h-3 w-3" />
-                          Local de aula
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
                             if (isMovingThis) {
                               setCellMoveTeacherId(null);
                               setCellMoveTarget('');
                             } else {
                               setCellMoveTeacherId(t.id);
-                              setCellTagTeacherId(null);
-                              setCellGroupTeacherId(null);
                               setCellSiglaTeacherId(null);
+                              setCellSlotLocTeacherId(null);
                               setCellMoveTarget('');
                             }
                           }}
@@ -5281,29 +5233,11 @@ export function AdminDashboard({
                         )}
                       </div>
 
-                      {/* Painel inline de grupos atribuídos ao professor */}
-                      {isEditingGroupThis && (
-                        <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 space-y-2">
-                          <div className="text-[11px] font-bold text-slate-800">
-                            Grupo(s) padrão de {t.name} (aparece em todas as aulas dele na grade):
-                          </div>
-                          <TeacherGroupPicker
-                            selectedGroups={tGroups}
-                            availableSiglas={activeGroupSiglas}
-                            onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
-                            onCreateSigla={handleCreateGroupSigla}
-                            onRenameCatalogSigla={handleRenameGroupSigla}
-                            onDeleteCatalogSigla={handleRemoveGroupSigla}
-                            compact
-                          />
-                        </div>
-                      )}
-
                       {/* Painel inline de sigla do grupo apenas desta aula */}
                       {isEditingSiglaThis && (
                         <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
                           <div className="text-[11px] font-bold text-slate-800">
-                            Sigla específica apenas para esta aula de {t.name}
+                            Agrupada / Grupo apenas desta aula de {t.name}
                             {tGroups.length > 0 && (
                               <span className="font-normal text-slate-500">
                                 {' '}
@@ -5405,24 +5339,6 @@ export function AdminDashboard({
                         </div>
                       )}
 
-                      {/* Painel inline de tags de local */}
-                      {isTaggingThis && (
-                        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
-                          <div className="text-[11px] font-semibold text-indigo-950">
-                            Selecione ou crie uma nova tag de local para {t.name}:
-                          </div>
-                          <LocationTagPicker
-                            selectedTags={tLocations}
-                            availableTags={allAvailableLocationTags}
-                            onChangeTags={(next) => handleChangeTeacherLocations(t, next)}
-                            onCreateTag={handleCreateLocationTag}
-                            onRenameCatalogTag={handleRenameLocationTag}
-                            onDeleteCatalogTag={handleRemoveLocationTag}
-                            compact
-                          />
-                        </div>
-                      )}
-
                       {/* Painel inline para escolher destino da movimentação */}
                       {isMovingThis && (
                         <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
@@ -5472,10 +5388,11 @@ export function AdminDashboard({
               )}
             </div>
 
-            {/* Rodapé do modal da célula: adicionar professor neste horário */}
-            {(() => {
+            {/* Rodapé do modal da célula: adicionar professor neste horário (apenas ao abrir a célula inteira) */}
+            {!selectedCellData.isFocusedSingleTeacher &&
+              (() => {
               const currentIds = new Set(
-                selectedCellData.availableTeachers.map((t) => t.id)
+                selectedCellData.cellTeachers.map((t) => t.id)
               );
               const candidates = teachers.filter((t) => !currentIds.has(t.id));
               const offeredHere = candidates.filter((t) =>
@@ -5495,7 +5412,7 @@ export function AdminDashboard({
                 <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="block text-xs font-bold text-slate-700">
-                      Adicionar professor neste horário
+                      Adicionar professor nesta célula
                     </label>
                     {(selectedCellRef?.preferredLocation || cellAddLocation) && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-900">

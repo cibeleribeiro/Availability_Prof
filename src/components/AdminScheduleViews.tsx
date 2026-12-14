@@ -90,6 +90,12 @@ export function teacherActsInSegment(t: TeacherRecord, seg: SegmentKey): boolean
   );
 }
 
+export interface OpenCellModalOptions {
+  focusTeacherId?: string;
+  locationKeyFilter?: string;
+  useFilters?: boolean;
+}
+
 interface AdminByTeacherViewProps {
   teachers: TeacherRecord[];
   selectedTeacherId: string;
@@ -137,7 +143,8 @@ interface AdminByTeacherViewProps {
     day: DayKey,
     slotId: string,
     preferredLocation?: string,
-    preferredTeacherId?: string
+    preferredTeacherId?: string,
+    options?: OpenCellModalOptions
   ) => void;
   onOpenTeacherModal: (teacherId: string) => void;
   onResetTeacher: (teacher: TeacherRecord) => void;
@@ -1112,7 +1119,8 @@ export function AdminByTeacherView({
                                                 day.key,
                                                 slot.id,
                                                 undefined,
-                                                activeTeacher.id
+                                                activeTeacher.id,
+                                                { focusTeacherId: activeTeacher.id }
                                               )
                                             }
                                             title={`Clique para detalhes do horário (${day.short} ${slot.label})`}
@@ -1533,7 +1541,9 @@ function OverlaidLocationTimeline({
     segment: SegmentKey,
     day: DayKey,
     slotId: string,
-    preferredLocation?: string
+    preferredLocation?: string,
+    preferredTeacherId?: string,
+    options?: OpenCellModalOptions
   ) => void;
   onHoverTeacher: (
     teacher: TeacherRecord,
@@ -2090,14 +2100,22 @@ function OverlaidLocationTimeline({
                                 setTimelineDrag(null);
                                 setHoverTarget(null);
                               }}
-                              onClick={() =>
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onLeaveTeacher();
                                 onOpenCellModal(
                                   ev.segment.key,
                                   day.key,
                                   ev.slot.id,
-                                  isUnassigned ? undefined : locationKey
-                                )
-                              }
+                                  isUnassigned ? undefined : locationKey,
+                                  undefined,
+                                  {
+                                    focusTeacherId: ev.teacher.id,
+                                    locationKeyFilter: locationKey,
+                                    useFilters: true,
+                                  }
+                                );
+                              }}
                               onMouseEnter={(e) =>
                                 onHoverTeacher(ev.teacher, e, ev.groupSigla, {
                                   segment: ev.segment.key,
@@ -2212,7 +2230,9 @@ interface AdminByLocationViewProps {
     segment: SegmentKey,
     day: DayKey,
     slotId: string,
-    preferredLocation?: string
+    preferredLocation?: string,
+    preferredTeacherId?: string,
+    options?: OpenCellModalOptions
   ) => void;
   onSelectTeacherView: (teacherId: string) => void;
   onHoverTeacher: (
@@ -3377,7 +3397,12 @@ export function AdminByLocationView({
                                                 seg.key,
                                                 day.key,
                                                 slot.id,
-                                                group.isUnassigned ? undefined : group.label
+                                                group.isUnassigned ? undefined : group.label,
+                                                undefined,
+                                                {
+                                                  locationKeyFilter: group.key,
+                                                  useFilters: true,
+                                                }
                                               )
                                             }
                                             onKeyDown={(e) => {
@@ -3387,7 +3412,12 @@ export function AdminByLocationView({
                                                   seg.key,
                                                   day.key,
                                                   slot.id,
-                                                  group.isUnassigned ? undefined : group.label
+                                                  group.isUnassigned ? undefined : group.label,
+                                                  undefined,
+                                                  {
+                                                    locationKeyFilter: group.key,
+                                                    useFilters: true,
+                                                  }
                                                 );
                                               }
                                             }}
@@ -3585,7 +3615,21 @@ export function AdminByLocationView({
                                                          onMouseLeave={onLeaveTeacher}
                                                          onClick={(e) => {
                                                            e.stopPropagation();
-                                                           onSelectTeacherView(t.id);
+                                                           onLeaveTeacher();
+                                                            onOpenCellModal(
+                                                              seg.key,
+                                                              day.key,
+                                                              slot.id,
+                                                              group.isUnassigned
+                                                                ? undefined
+                                                                : group.label,
+                                                              undefined,
+                                                              {
+                                                                focusTeacherId: t.id,
+                                                                locationKeyFilter: group.key,
+                                                                useFilters: true,
+                                                              }
+                                                            );
                                                          }}
                                                          className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${chipTheme.badge} ${
                                                            tRoomConflict
@@ -3594,7 +3638,7 @@ export function AdminByLocationView({
                                                                ? 'ring-1 ring-amber-500'
                                                                : ''
                                                          }`}
-                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para ver apenas este professor`}
+                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para editar esta célula`}
                                                        >
                                                          <GripVertical className="h-2.5 w-2.5 opacity-45 shrink-0 no-print" />
                                                          <span
