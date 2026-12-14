@@ -531,7 +531,6 @@ export function exportExcelByLocation(
 
   const noLocTeachers = teachers
     .filter((t) => {
-      if ((t.locations ?? []).length === 0) return true;
       return t.segments.some((segKey) =>
         DAYS.some((day) =>
           (t.availability[segKey]?.[day.key] ?? []).some((slotId) =>
@@ -544,7 +543,7 @@ export function exportExcelByLocation(
   if (noLocTeachers.length > 0) {
     groups.push({
       key: '__none__',
-      label: 'Sem local definido',
+      label: 'Sem sala (precisa definir)',
       isUnassigned: true,
       teachers: noLocTeachers,
       totalSlots: noLocTeachers.reduce((sum, t) => {

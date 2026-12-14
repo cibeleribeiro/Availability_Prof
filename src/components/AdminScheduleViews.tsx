@@ -32,6 +32,7 @@ import {
   type OverlapConflict,
   type SegmentConfig,
   type SegmentKey,
+  NO_ROOM_SLOT_VALUE,
   type TeacherRecord,
   type TimeSlot,
   countTotalSlots,
@@ -50,7 +51,9 @@ import {
   getSubjectColorTheme,
   getTeacherRoomConflictsForCell,
   groupSlotsByPeriod,
+  isNoRoomLocation,
   isSlotAllowedOnDay,
+  isSlotExplicitlyWithoutRoom,
   isTeacherModifiedByAdmin,
   slotMatchesAgrupadaGrupoFilter,
   teacherMatchesAgrupadaGrupoFilter,
@@ -1070,6 +1073,13 @@ export function AdminByTeacherView({
                                   day.key,
                                   slot.id
                                 );
+                                const explicitNoRoom = isSlotExplicitlyWithoutRoom(
+                                  activeTeacher,
+                                  seg.key,
+                                  day.key,
+                                  slot.id
+                                );
+                                const isCellNoRoom = cellEffectiveLocs.length === 0;
                                 const cellLocTheme =
                                   cellEffectiveLocs.length > 0
                                     ? getLocationColorTheme(
@@ -1101,9 +1111,13 @@ export function AdminByTeacherView({
                                             ? 'border-rose-400 bg-rose-50 text-rose-900 ring-2 ring-rose-200'
                                             : hasOverlap
                                               ? 'border-amber-400 bg-amber-50 text-amber-900 ring-2 ring-amber-200'
-                                              : cellChipTheme
-                                                ? `${cellChipTheme.badge} ${!wasOffered ? 'border-dashed' : ''} shadow-2xs`
-                                                : `${seg.badgeClasses} shadow-2xs`
+                                              : isCellNoRoom
+                                                ? cellChipTheme
+                                                  ? `${cellChipTheme.badge} border-dashed border-amber-400 ring-1 ring-amber-300 shadow-2xs`
+                                                  : `${seg.badgeClasses} border-dashed border-amber-400 ring-1 ring-amber-300 shadow-2xs`
+                                                : cellChipTheme
+                                                  ? `${cellChipTheme.badge} ${!wasOffered ? 'border-dashed' : ''} shadow-2xs`
+                                                  : `${seg.badgeClasses} shadow-2xs`
                                           : wasOffered
                                             ? 'border-dashed border-emerald-400 bg-emerald-50/40 text-emerald-700'
                                             : 'border-dashed border-slate-200 bg-white text-slate-300'
@@ -1123,13 +1137,19 @@ export function AdminByTeacherView({
                                                 { focusTeacherId: activeTeacher.id }
                                               )
                                             }
-                                            title={`Clique para detalhes do horário (${day.short} ${slot.label})`}
+                                            title={
+                                              isCellNoRoom
+                                                ? `Disponível em ${day.short} ${slot.label}, mas SEM SALA (não ocupa local, precisa definir)`
+                                                : `Clique para detalhes do horário (${day.short} ${slot.label})`
+                                            }
                                             className="w-full inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer hover:opacity-85"
                                           >
                                             <span className="inline-flex items-center gap-1 flex-wrap justify-center">
                                               {hasRoomConflict ? (
                                                 <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
                                               ) : hasOverlap ? (
+                                                <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                                              ) : isCellNoRoom ? (
                                                 <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
                                               ) : cellChipTheme ? (
                                                 <span
@@ -1151,7 +1171,7 @@ export function AdminByTeacherView({
                                                 <GroupTagBadge value={slotGroup} size="sm" />
                                               )}
                                             </span>
-                                            {(hasRoomConflict || hasOverlap) && (
+                                            {(hasRoomConflict || hasOverlap || isCellNoRoom) && (
                                               <span className="inline-flex flex-wrap items-center justify-center gap-1">
                                                 {hasRoomConflict && (
                                                   <span className="rounded bg-rose-600 px-1 py-0.5 text-[9px] font-bold text-white leading-none">
@@ -1163,6 +1183,11 @@ export function AdminByTeacherView({
                                                     Horário duplo
                                                   </span>
                                                 )}
+                                                {isCellNoRoom && (
+                                                  <span className="rounded bg-amber-200 border border-amber-400 px-1 py-0.5 text-[9px] font-bold text-amber-950 leading-none">
+                                                    Sem sala (definir)
+                                                  </span>
+                                                )}
                                               </span>
                                             )}
                                           </button>
@@ -1170,7 +1195,11 @@ export function AdminByTeacherView({
                                             <>
                                               <select
                                                 aria-label={`Sala de ${activeTeacher.name} em ${day.short} ${slot.label}`}
-                                                value={explicitCellLoc}
+                                                value={
+                                                  explicitNoRoom
+                                                    ? NO_ROOM_SLOT_VALUE
+                                                    : explicitCellLoc
+                                                }
                                                 onChange={(e) => {
                                                   const val = e.target.value;
                                                   if (val === '__new__') {
@@ -1193,23 +1222,40 @@ export function AdminByTeacherView({
                                                   );
                                                 }}
                                                 title={
-                                                  explicitCellLoc
-                                                    ? `Sala definida especificamente para ${day.short} ${slot.label}: ${explicitCellLoc}`
-                                                    : `Escolher sala específica para ${day.short} ${slot.label}`
+                                                  isCellNoRoom
+                                                    ? `Disponível em ${day.short} ${slot.label}, mas sem sala (não ocupa local, precisa ter uma)`
+                                                    : explicitCellLoc
+                                                      ? `Sala definida especificamente para ${day.short} ${slot.label}: ${explicitCellLoc}`
+                                                      : `Escolher sala específica para ${day.short} ${slot.label}`
                                                 }
                                                 className={`print:hidden max-w-[132px] w-full rounded-lg border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer focus:outline-none ${
-                                                  explicitCellLoc
-                                                    ? 'border-emerald-500 bg-emerald-50/95 text-emerald-950 font-bold'
-                                                    : 'border-slate-300/80 bg-white/90 text-slate-700 hover:border-slate-400'
+                                                  isCellNoRoom
+                                                    ? 'border-amber-400 bg-amber-50 text-amber-950 font-bold'
+                                                    : explicitCellLoc
+                                                      ? 'border-emerald-500 bg-emerald-50/95 text-emerald-950 font-bold'
+                                                      : 'border-slate-300/80 bg-white/90 text-slate-700 hover:border-slate-400'
                                                 }`}
                                               >
                                                 <option value="">
-                                                  Padrão (
-                                                  {(activeTeacher.locations ?? []).length > 0
-                                                    ? activeTeacher.locations!.join(', ')
-                                                    : 'Sem local'}
-                                                  )
+                                                  {(() => {
+                                                    const realDefs = (
+                                                      activeTeacher.locations ?? []
+                                                    ).filter(
+                                                      (l) =>
+                                                        l.trim() && !isNoRoomLocation(l)
+                                                    );
+                                                    return realDefs.length > 0
+                                                      ? `Padrão (${realDefs.join(', ')})`
+                                                      : 'Sem sala (definir)';
+                                                  })()}
                                                 </option>
+                                                {(activeTeacher.locations ?? []).some(
+                                                  (l) => l.trim() && !isNoRoomLocation(l)
+                                                ) && (
+                                                  <option value={NO_ROOM_SLOT_VALUE}>
+                                                    Sem sala (não ocupa local)
+                                                  </option>
+                                                )}
                                                 {allAvailableLocationTags.map((tag) => (
                                                   <option key={tag} value={tag}>
                                                     {tag}
@@ -1227,41 +1273,41 @@ export function AdminByTeacherView({
                                                   )}
                                                 <option value="__new__">+ Nova sala...</option>
                                               </select>
-                                              {cellEffectiveLocs.length > 0 && (
-                                                <span
-                                                  className={`hidden print:inline-block text-[10px] font-medium truncate max-w-[125px] ${
-                                                    explicitCellLoc
+                                              <span
+                                                className={`hidden print:inline-block text-[10px] font-medium truncate max-w-[125px] ${
+                                                  isCellNoRoom
+                                                    ? 'text-amber-800 font-bold'
+                                                    : explicitCellLoc
                                                       ? 'font-bold underline decoration-dotted'
                                                       : 'opacity-85'
-                                                  }`}
-                                                >
-                                                  {cellEffectiveLocs[0]}
-                                                  {cellEffectiveLocs.length > 1
-                                                    ? ` +${cellEffectiveLocs.length - 1}`
-                                                    : ''}
-                                                </span>
-                                              )}
+                                                }`}
+                                              >
+                                                {cellEffectiveLocs.length > 0
+                                                  ? `${cellEffectiveLocs[0]}${cellEffectiveLocs.length > 1 ? ` +${cellEffectiveLocs.length - 1}` : ''}`
+                                                  : 'Sem sala'}
+                                              </span>
                                             </>
                                           ) : (
-                                            cellEffectiveLocs.length > 0 && (
-                                              <span
-                                                className={`text-[10px] font-medium truncate max-w-[125px] ${
-                                                  explicitCellLoc
+                                            <span
+                                              className={`text-[10px] font-medium truncate max-w-[125px] ${
+                                                isCellNoRoom
+                                                  ? 'text-amber-800 font-bold'
+                                                  : explicitCellLoc
                                                     ? 'font-bold underline decoration-dotted'
                                                     : 'opacity-85'
-                                                }`}
-                                                title={
-                                                  explicitCellLoc
+                                              }`}
+                                              title={
+                                                isCellNoRoom
+                                                  ? 'Sem sala vinculada — precisa definir uma sala (não ocupa nenhum local)'
+                                                  : explicitCellLoc
                                                     ? `Sala definida especificamente para este horário: ${explicitCellLoc}`
                                                     : `Local padrão: ${cellEffectiveLocs.join(', ')}`
-                                                }
-                                              >
-                                                {cellEffectiveLocs[0]}
-                                                {cellEffectiveLocs.length > 1
-                                                  ? ` +${cellEffectiveLocs.length - 1}`
-                                                  : ''}
-                                              </span>
-                                            )
+                                              }
+                                            >
+                                              {cellEffectiveLocs.length > 0
+                                                ? `${cellEffectiveLocs[0]}${cellEffectiveLocs.length > 1 ? ` +${cellEffectiveLocs.length - 1}` : ''}`
+                                                : 'Sem sala'}
+                                            </span>
                                           )}
                                         </>
                                       ) : onAddTeacherSlotWithLocation ? (
@@ -2137,10 +2183,14 @@ function OverlaidLocationTimeline({
                                     ? `${ev.teacher.name} (${ev.teacher.subjects}): mesma sala ocupada por outro professor neste horário`
                                     : ev.isTeacherOverlap
                                       ? `${ev.teacher.name} (${ev.teacher.subjects}): professor sobreposto no mesmo horário`
-                                      : `${ev.teacher.name} (${ev.teacher.subjects}) • ${ev.segment.shortName} ${ev.slot.label} • Arraste para mudar de horário`
+                                      : isUnassigned
+                                        ? `${ev.teacher.name} (${ev.teacher.subjects}) • ${ev.segment.shortName} ${ev.slot.label} • Sem sala (disponível, precisa ter uma sala — não ocupa local)`
+                                        : `${ev.teacher.name} (${ev.teacher.subjects}) • ${ev.segment.shortName} ${ev.slot.label} • Arraste para mudar de horário`
                               }
                               className={`absolute rounded-lg border px-1.5 py-1 text-left overflow-hidden flex flex-col justify-between transition hover:z-20 hover:shadow-md cursor-grab active:cursor-grabbing ${
                                 isBeingDragged ? 'opacity-40' : ''
+                              } ${
+                                isUnassigned ? 'border-dashed' : ''
                               } ${
                                 ev.isRoomConflict
                                   ? 'border-rose-500 bg-rose-50/95 text-rose-950 ring-2 ring-rose-400/75 shadow-xs'
@@ -2160,6 +2210,11 @@ function OverlaidLocationTimeline({
                                 <span className="text-[9px] font-bold tabular-nums opacity-85 truncate">
                                   {ev.slot.label}
                                 </span>
+                                {isUnassigned && (
+                                  <span className="rounded bg-amber-200 border border-amber-400 px-1 py-0.2 text-[8px] font-bold text-amber-950 leading-none shrink-0">
+                                    Sem sala
+                                  </span>
+                                )}
                                 {(ev.isRoomConflict || ev.isTeacherOverlap) && (
                                   <span className="inline-flex items-center gap-0.5 shrink-0">
                                     {ev.isRoomConflict && (
@@ -2368,7 +2423,7 @@ export function AdminByLocationView({
     const noLocTeachers = teachers
       .filter((t) => {
         const matchesNone =
-          (t.locations ?? []).length === 0 ||
+          getAllTeacherLocations(t).length === 0 ||
           countLocSlotsForTeacher(t, '__none__') > 0;
         if (!matchesNone) return false;
         if (!hasGroupFilter) return true;
@@ -2378,7 +2433,7 @@ export function AdminByLocationView({
     if (noLocTeachers.length > 0) {
       groups.push({
         key: '__none__',
-        label: 'Sem local definido',
+        label: 'Sem sala (precisa definir)',
         isUnassigned: true,
         teachers: noLocTeachers,
         totalSlots: noLocTeachers.reduce(
@@ -2830,8 +2885,8 @@ export function AdminByLocationView({
         displayedGroups.map((group) => {
           const theme = group.isUnassigned
             ? {
-                badge: 'bg-slate-100 text-slate-800 border-slate-300',
-                dot: 'bg-slate-500',
+                badge: 'bg-amber-50/95 text-amber-950 border-amber-300',
+                dot: 'bg-amber-500',
               }
             : getLocationColorTheme(group.label, allAvailableLocationTags);
 
@@ -2981,6 +3036,12 @@ export function AdminByLocationView({
                     <span className="rounded-full bg-white/60 px-2 py-0.5 text-[11px] font-semibold">
                       {group.totalSlots} {group.totalSlots === 1 ? 'aula' : 'aulas'}
                     </span>
+                    {group.isUnassigned && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-white/90 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                        <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                        Não ocupa nenhum local — precisa definir uma sala
+                      </span>
+                    )}
                     {locRoomConflictsCount > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-bold text-rose-900">
                         <AlertTriangle className="h-3 w-3 text-rose-600" />
@@ -3632,13 +3693,15 @@ export function AdminByLocationView({
                                                             );
                                                          }}
                                                          className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${chipTheme.badge} ${
+                                                           group.isUnassigned ? 'border-dashed' : ''
+                                                         } ${
                                                            tRoomConflict
                                                              ? 'ring-1 ring-rose-500'
                                                              : tSelfOverlap
                                                                ? 'ring-1 ring-amber-500'
                                                                : ''
                                                          }`}
-                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para editar esta célula`}
+                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${group.isUnassigned ? ' • Sem sala (disponível, precisa ter uma sala — não ocupa local)' : ''}${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para editar esta célula`}
                                                        >
                                                          <GripVertical className="h-2.5 w-2.5 opacity-45 shrink-0 no-print" />
                                                          <span
@@ -3651,6 +3714,11 @@ export function AdminByLocationView({
                                                         </span>
                                                         {slotGroup && (
                                                           <GroupTagBadge value={slotGroup} size="xs" />
+                                                        )}
+                                                        {group.isUnassigned && (
+                                                          <span className="rounded bg-amber-200/95 border border-amber-400/80 px-1 py-0.2 text-[8.5px] font-bold text-amber-950 leading-none shrink-0">
+                                                            Sem sala
+                                                          </span>
                                                         )}
                                                         {tRoomConflict && (
                                                           <AlertTriangle className="h-3 w-3 text-rose-600 shrink-0" />

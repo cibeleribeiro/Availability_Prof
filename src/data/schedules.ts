@@ -291,17 +291,53 @@ export function teacherMatchesAgrupadaGrupoFilter(
   return false;
 }
 
+export const NO_ROOM_SLOT_VALUE = '__none__';
+export const NO_ROOM_LABEL = 'Sem sala';
+
+export function isNoRoomLocation(tag?: string | null): boolean {
+  const norm = String(tag ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return (
+    !norm ||
+    norm === 'sem sala' ||
+    norm === 'sem sala definida' ||
+    norm === 'sem sala de aula' ||
+    norm === 'sem sala de aula definida' ||
+    norm === 'sem local' ||
+    norm === 'sem local definido' ||
+    norm === 'sem local de aula' ||
+    norm === 'sem local de aula definido' ||
+    norm === '__none__' ||
+    norm === '__unassigned__'
+  );
+}
+
+export function isSlotExplicitlyWithoutRoom(
+  teacher: Pick<TeacherRecord, 'slotLocations'>,
+  segment: SegmentKey,
+  day: DayKey,
+  slotId: string
+): boolean {
+  const raw = teacher.slotLocations?.[makeSlotGroupKey(segment, day, slotId)];
+  return raw !== undefined && isNoRoomLocation(raw);
+}
+
 export function getExplicitSlotLocation(
   teacher: Pick<TeacherRecord, 'slotLocations'>,
   segment: SegmentKey,
   day: DayKey,
   slotId: string
 ): string {
-  return (
+  const clean =
     teacher.slotLocations?.[makeSlotGroupKey(segment, day, slotId)]
       ?.trim()
-      .replace(/\s+/g, ' ') ?? ''
-  );
+      .replace(/\s+/g, ' ') ?? '';
+  if (!clean || isNoRoomLocation(clean)) return '';
+  return clean;
 }
 
 export function getEffectiveSlotLocations(
@@ -310,11 +346,16 @@ export function getEffectiveSlotLocations(
   day: DayKey,
   slotId: string
 ): string[] {
+  const rawSlot =
+    teacher.slotLocations?.[makeSlotGroupKey(segment, day, slotId)];
+  if (rawSlot !== undefined && isNoRoomLocation(rawSlot)) {
+    return [];
+  }
   const explicit = getExplicitSlotLocation(teacher, segment, day, slotId);
   if (explicit) return [explicit];
   return (teacher.locations ?? [])
     .map((l) => l.trim().replace(/\s+/g, ' '))
-    .filter(Boolean);
+    .filter((l) => Boolean(l) && !isNoRoomLocation(l));
 }
 
 export function getAllTeacherLocations(
@@ -324,7 +365,7 @@ export function getAllTeacherLocations(
   const result: string[] = [];
   const push = (raw: string) => {
     const clean = raw.trim().replace(/\s+/g, ' ');
-    if (!clean) return;
+    if (!clean || isNoRoomLocation(clean)) return;
     const low = clean.toLowerCase();
     if (!seen.has(low)) {
       seen.add(low);
@@ -344,7 +385,11 @@ export function teacherSlotMatchesLocation(
   slotId: string
 ): boolean {
   const eff = getEffectiveSlotLocations(teacher, segment, day, slotId);
-  if (locationKeyOrTag === '__none__') {
+  if (
+    locationKeyOrTag === '__none__' ||
+    locationKeyOrTag === '__unassigned__' ||
+    isNoRoomLocation(locationKeyOrTag)
+  ) {
     return eff.length === 0;
   }
   const low = locationKeyOrTag.trim().toLowerCase();
@@ -1335,7 +1380,7 @@ export function getSlotLocationOccupancy(
   const tagByLow = new Map<string, string>();
   for (const raw of allLocationTags) {
     const clean = raw.trim().replace(/\s+/g, ' ');
-    if (!clean) continue;
+    if (!clean || isNoRoomLocation(clean)) continue;
     const low = clean.toLowerCase();
     if (!tagByLow.has(low)) {
       tagByLow.set(low, clean);

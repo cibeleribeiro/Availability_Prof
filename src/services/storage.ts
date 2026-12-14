@@ -14,6 +14,7 @@ import {
 import {
   DEFAULT_GROUP_SIGLAS,
   DEFAULT_LOCATION_TAGS,
+  NO_ROOM_SLOT_VALUE,
   type DayKey,
   type SegmentKey,
   type TeacherRecord,
@@ -23,6 +24,7 @@ import {
   getOriginalAvailability,
   getOriginalSegments,
   isAvailabilityEqual,
+  isNoRoomLocation,
   isSegmentsEqual,
   makeSlotGroupKey,
   normalizeAvailability,
@@ -122,7 +124,7 @@ function normalizeLocations(list?: string[]): string[] {
   const result: string[] = [];
   for (const raw of list) {
     const clean = String(raw ?? '').trim().replace(/\s+/g, ' ');
-    if (!clean) continue;
+    if (!clean || isNoRoomLocation(clean)) continue;
     const key = clean.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -723,8 +725,15 @@ export async function setTeacherSlotLocation(
   const clean = locationName.trim().replace(/\s+/g, ' ');
   const key = makeSlotGroupKey(segment, day, slotId);
   const nextSlotLocs = normalizeSlotGroups(teacher.slotLocations);
+  const hasRealDefaultLoc = normalizeLocations(teacher.locations).length > 0;
 
-  if (clean) {
+  if (clean === NO_ROOM_SLOT_VALUE || (clean && isNoRoomLocation(clean))) {
+    if (hasRealDefaultLoc) {
+      nextSlotLocs[key] = NO_ROOM_SLOT_VALUE;
+    } else {
+      delete nextSlotLocs[key];
+    }
+  } else if (clean) {
     nextSlotLocs[key] = clean;
     await addCustomLocationTag(clean);
   } else {
@@ -921,7 +930,7 @@ export function subscribeLocationTags(
 
 export async function addCustomLocationTag(tag: string): Promise<string[]> {
   const clean = tag.trim().replace(/\s+/g, ' ');
-  if (!clean) return readLocalCustomTags();
+  if (!clean || isNoRoomLocation(clean)) return readLocalCustomTags();
 
   const low = clean.toLowerCase();
   const db = getDb();

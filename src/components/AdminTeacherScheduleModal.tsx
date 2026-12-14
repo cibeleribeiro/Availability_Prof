@@ -22,6 +22,7 @@ import {
   SEGMENTS,
   SEGMENT_LIST,
   type AvailabilityMap,
+  NO_ROOM_SLOT_VALUE,
   type DayKey,
   type SegmentKey,
   type SlotGroupMap,
@@ -33,10 +34,12 @@ import {
   findTeacherMoveConflict,
   getCellOverlaps,
   getDayShort,
+  getEffectiveSlotLocations,
   getOriginalAvailability,
   getOriginalSegments,
   groupSlotsByPeriod,
   isAvailabilityEqual,
+  isNoRoomLocation,
   isSegmentsEqual,
   isSlotAllowedOnDay,
   makeSlotGroupKey,
@@ -1405,12 +1408,35 @@ export function AdminTeacherScheduleModal({
                                               day.key,
                                               slot.id
                                             );
-                                            const cellRoom =
+                                            const rawCellRoom =
                                               draftSlotLocations[key] ?? '';
+                                            const explicitNoRoom =
+                                              rawCellRoom !== '' &&
+                                              isNoRoomLocation(rawCellRoom);
+                                            const cellRoom = explicitNoRoom
+                                              ? ''
+                                              : rawCellRoom;
+                                            const effCellRooms =
+                                              getEffectiveSlotLocations(
+                                                {
+                                                  locations: (teacher.locations ?? []),
+                                                  slotLocations:
+                                                    draftSlotLocations,
+                                                },
+                                                segment.key,
+                                                day.key,
+                                                slot.id
+                                              );
+                                            const isNoRoom =
+                                              effCellRooms.length === 0;
                                             return (
                                               <select
                                                 aria-label={`Sala em ${day.short} ${slot.label}`}
-                                                value={cellRoom}
+                                                value={
+                                                  explicitNoRoom
+                                                    ? NO_ROOM_SLOT_VALUE
+                                                    : cellRoom
+                                                }
                                                 onClick={(e) => e.stopPropagation()}
                                                 onMouseDown={(e) => e.stopPropagation()}
                                                 onKeyDown={(e) => e.stopPropagation()}
@@ -1431,7 +1457,32 @@ export function AdminTeacherScheduleModal({
                                                   const clean = val
                                                     .trim()
                                                     .replace(/\s+/g, ' ');
-                                                  if (clean) {
+                                                  if (
+                                                    clean === NO_ROOM_SLOT_VALUE ||
+                                                    (clean &&
+                                                      isNoRoomLocation(clean))
+                                                  ) {
+                                                    const hasDefaultLoc =
+                                                      (teacher.locations ?? []).some(
+                                                        (l) =>
+                                                          l.trim() &&
+                                                          !isNoRoomLocation(l)
+                                                      );
+                                                    setDraftSlotLocations(
+                                                      (prev) => {
+                                                        const next = {
+                                                          ...prev,
+                                                        };
+                                                        if (hasDefaultLoc) {
+                                                          next[key] =
+                                                            NO_ROOM_SLOT_VALUE;
+                                                        } else {
+                                                          delete next[key];
+                                                        }
+                                                        return next;
+                                                      }
+                                                    );
+                                                  } else if (clean) {
                                                     setDraftSlotLocations((prev) => ({
                                                       ...prev,
                                                       [key]: clean,
@@ -1445,23 +1496,46 @@ export function AdminTeacherScheduleModal({
                                                   }
                                                 }}
                                                 title={
-                                                  cellRoom
-                                                    ? `Sala deste horário: ${cellRoom}`
-                                                    : 'Escolher sala específica para este horário'
+                                                  isNoRoom
+                                                    ? 'Disponível neste horário, mas sem sala (não ocupa local, precisa definir uma sala)'
+                                                    : cellRoom
+                                                      ? `Sala deste horário: ${cellRoom}`
+                                                      : 'Escolher sala específica para este horário'
                                                 }
                                                 className={`print:hidden w-full rounded border px-1 py-0.5 text-[10px] font-semibold cursor-pointer focus:outline-none ${
-                                                  cellRoom
-                                                    ? 'border-emerald-300 bg-white/95 text-emerald-950 font-bold'
-                                                    : 'border-white/30 bg-white/80 text-slate-800'
+                                                  isNoRoom
+                                                    ? 'border-amber-400 bg-amber-100/95 text-amber-950 font-bold'
+                                                    : cellRoom
+                                                      ? 'border-emerald-300 bg-white/95 text-emerald-950 font-bold'
+                                                      : 'border-white/30 bg-white/80 text-slate-800'
                                                 }`}
                                               >
                                                 <option value="">
-                                                  Padrão (
-                                                  {(teacher.locations ?? []).length > 0
-                                                    ? teacher.locations!.join(', ')
-                                                    : 'Sem local'}
-                                                  )
+                                                  {(teacher.locations ?? []).filter(
+                                                    (l) =>
+                                                      l.trim() &&
+                                                      !isNoRoomLocation(l)
+                                                  ).length > 0
+                                                    ? `Padrão (${(teacher.locations ?? [])
+                                                        .filter(
+                                                          (l) =>
+                                                            l.trim() &&
+                                                            !isNoRoomLocation(l)
+                                                        )
+                                                        .join(', ')})`
+                                                    : 'Sem sala (precisa definir)'}
                                                 </option>
+                                                {(teacher.locations ?? []).some(
+                                                  (l) =>
+                                                    l.trim() &&
+                                                    !isNoRoomLocation(l)
+                                                ) && (
+                                                  <option
+                                                    value={NO_ROOM_SLOT_VALUE}
+                                                  >
+                                                    Sem sala (não ocupa local)
+                                                  </option>
+                                                )}
                                                 {availableLocationTags.map((tag) => (
                                                   <option key={tag} value={tag}>
                                                     {tag}

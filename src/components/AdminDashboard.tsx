@@ -47,6 +47,7 @@ import {
   type CellColorMode,
   type CellLabelMode,
   type DayKey,
+  NO_ROOM_SLOT_VALUE,
   type OverlapConflict,
   type SegmentKey,
   type TeacherRecord,
@@ -73,7 +74,9 @@ import {
   getSubjectColorTheme,
   getTeacherRoomConflictsForCell,
   groupSlotsByPeriod,
+  isNoRoomLocation,
   isSlotAllowedOnDay,
+  isSlotExplicitlyWithoutRoom,
   isTeacherModifiedByAdmin,
   parseGroupTagParts,
   slotMatchesAgrupadaGrupoFilter,
@@ -236,7 +239,7 @@ export function AdminDashboard({
     const combined: string[] = [];
     const add = (raw: string) => {
       const clean = raw.trim().replace(/\s+/g, ' ');
-      if (!clean) return;
+      if (!clean || isNoRoomLocation(clean)) return;
       const key = clean.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -926,17 +929,23 @@ export function AdminDashboard({
         locationName
       );
       const clean = locationName.trim().replace(/\s+/g, ' ');
+      const markedNoRoom =
+        clean === NO_ROOM_SLOT_VALUE || (clean !== '' && isNoRoomLocation(clean));
       recordAdminChange(
-        clean
-          ? `Sala "${clean}" para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
-          : `Voltar sala padrão para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+        markedNoRoom
+          ? `Marcar "${teacher.name}" sem sala (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+          : clean
+            ? `Sala "${clean}" para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+            : `Voltar sala padrão para ${teacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
         before,
         updated
       );
       showToast(
-        clean
-          ? `${teacher.name} alocado(a) em "${clean}" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
-          : `${teacher.name} voltou para o local padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+        markedNoRoom
+          ? `${teacher.name} marcado(a) como "Sem sala" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} (não ocupa nenhum local — precisa definir uma sala).`
+          : clean
+            ? `${teacher.name} alocado(a) em "${clean}" em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+            : `${teacher.name} voltou para o local padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
       );
     } catch (err) {
       console.error('Erro ao salvar local do horário:', err);
@@ -963,17 +972,23 @@ export function AdminDashboard({
         locationName
       );
       const clean = locationName.trim().replace(/\s+/g, ' ');
+      const markedNoRoom =
+        clean === NO_ROOM_SLOT_VALUE || (clean !== '' && isNoRoomLocation(clean));
       recordAdminChange(
-        clean
-          ? `Sala "${clean}" para ${teacher.name} (${getDayShort(day)} ${slotLabel})`
-          : `Voltar sala padrão para ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+        markedNoRoom
+          ? `Marcar "${teacher.name}" sem sala (${getDayShort(day)} ${slotLabel})`
+          : clean
+            ? `Sala "${clean}" para ${teacher.name} (${getDayShort(day)} ${slotLabel})`
+            : `Voltar sala padrão para ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
         before,
         updated
       );
       showToast(
-        clean
-          ? `${teacher.name} alocado(a) em "${clean}" (${getDayShort(day)} ${slotLabel}).`
-          : `${teacher.name} voltou para o local padrão (${getDayShort(day)} ${slotLabel}).`
+        markedNoRoom
+          ? `${teacher.name} marcado(a) como "Sem sala" em ${getDayShort(day)} ${slotLabel} (não ocupa local — precisa definir sala).`
+          : clean
+            ? `${teacher.name} alocado(a) em "${clean}" (${getDayShort(day)} ${slotLabel}).`
+            : `${teacher.name} voltou para o local padrão (${getDayShort(day)} ${slotLabel}).`
       );
     } catch (err) {
       console.error('Erro ao salvar local específico:', err);
@@ -1197,6 +1212,7 @@ export function AdminDashboard({
     let withOverlaps = 0;
     let teacherOverlapPairs = 0;
     let totalSlotsAll = 0;
+    let noRoomSlotsCount = 0;
 
     for (const t of teachers) {
       if (t.segments.includes('infantil')) infantil++;
@@ -1208,6 +1224,16 @@ export function AdminDashboard({
         teacherOverlapPairs += tOv.length;
       }
       totalSlotsAll += countTotalSlots(t.availability, t.segments);
+      for (const seg of SEGMENT_LIST) {
+        if (!t.segments.includes(seg.key)) continue;
+        for (const d of DAYS) {
+          for (const slotId of t.availability[seg.key]?.[d.key] ?? []) {
+            if (getEffectiveSlotLocations(t, seg.key, d.key, slotId).length === 0) {
+              noRoomSlotsCount++;
+            }
+          }
+        }
+      }
     }
 
     return {
@@ -1219,6 +1245,7 @@ export function AdminDashboard({
       teacherOverlapPairs,
       roomConflictsCount: allRoomConflicts.length,
       totalSlotsAll,
+      noRoomSlotsCount,
     };
   }, [teachers, teacherOverlapsMap, allRoomConflicts.length]);
 
@@ -1232,7 +1259,18 @@ export function AdminDashboard({
       if (locationFilter !== 'all') {
         const locs = allLocs.map((l) => l.toLowerCase());
         if (locationFilter === '__none__') {
-          if ((t.locations ?? []).length > 0 && locs.length > 0) return false;
+          const hasAnySlotNoRoom = SEGMENT_LIST.some(
+            (seg) =>
+              t.segments.includes(seg.key) &&
+              DAYS.some((d) =>
+                (t.availability[seg.key]?.[d.key] ?? []).some(
+                  (slotId) =>
+                    getEffectiveSlotLocations(t, seg.key, d.key, slotId)
+                      .length === 0
+                )
+              )
+          );
+          if (allLocs.length > 0 && !hasAnySlotNoRoom) return false;
         } else if (!locs.includes(locationFilter.toLowerCase())) {
           return false;
         }
@@ -1256,7 +1294,14 @@ export function AdminDashboard({
       if (locationFilter !== 'all') {
         const locs = allLocs.map((l) => l.toLowerCase());
         if (locationFilter === '__none__') {
-          if ((t.locations ?? []).length > 0 && locs.length > 0) return false;
+          const hasSlotNoRoomInMatrix = DAYS.some((d) =>
+            (t.availability[matrixSegment]?.[d.key] ?? []).some(
+              (slotId) =>
+                getEffectiveSlotLocations(t, matrixSegment, d.key, slotId)
+                  .length === 0
+            )
+          );
+          if (allLocs.length > 0 && !hasSlotNoRoomInMatrix) return false;
         } else if (!locs.includes(locationFilter.toLowerCase())) {
           return false;
         }
@@ -2248,9 +2293,11 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* Faixa de alerta rápida quando houver sobreposição de professor ou conflito de sala */}
+      {/* Faixa de alerta rápida quando houver sobreposição de professor, conflito de sala ou aulas sem sala */}
       {teachers.length > 0 &&
-        (stats.teacherOverlapPairs > 0 || stats.roomConflictsCount > 0) && (
+        (stats.teacherOverlapPairs > 0 ||
+          stats.roomConflictsCount > 0 ||
+          stats.noRoomSlotsCount > 0) && (
           <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2.5 no-print">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {stats.teacherOverlapPairs > 0 && (
@@ -2292,10 +2339,30 @@ export function AdminDashboard({
                   </span>
                 </button>
               )}
+
+              {stats.noRoomSlotsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('consolidated');
+                    setLocationFilter('__none__');
+                  }}
+                  title="Professores com disponibilidade marcada, mas sem sala vinculada (não ocupam nenhum local)"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-amber-400 bg-amber-50/90 px-3 py-1.5 font-semibold text-amber-950 hover:bg-amber-100 transition cursor-pointer"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  <span>
+                    <strong>{stats.noRoomSlotsCount}</strong>{' '}
+                    {stats.noRoomSlotsCount === 1
+                      ? 'aula disponível sem sala (precisa definir)'
+                      : 'aulas disponíveis sem sala (precisam definir)'}
+                  </span>
+                </button>
+              )}
             </div>
             <span className="text-[11px] text-slate-500">
               Células em <strong className="text-rose-700">vermelho</strong> = conflito de sala •{' '}
-              <strong className="text-amber-700">âmbar</strong> = mesmo professor no horário
+              <strong className="text-amber-700">âmbar / tracejado</strong> = sobreposição ou sem sala
             </span>
           </div>
         )}
@@ -3105,7 +3172,7 @@ export function AdminDashboard({
                   className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 >
                   <option value="all">Todos os locais</option>
-                  <option value="__none__">Sem local definido</option>
+                  <option value="__none__">Sem sala (precisa definir)</option>
                   {allAvailableLocationTags.map((tag) => (
                     <option key={tag} value={tag}>
                       {tag}
@@ -3633,6 +3700,23 @@ export function AdminDashboard({
                                               Prof. 2x
                                             </span>
                                           )}
+                                          {available.some(
+                                            (t) =>
+                                              getEffectiveSlotLocations(
+                                                t,
+                                                matrixSegment,
+                                                day.key,
+                                                slot.id
+                                              ).length === 0
+                                          ) && (
+                                            <span
+                                              className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[9px] font-bold text-amber-900"
+                                              title="Há professor disponível neste horário sem sala definida (não ocupa nenhum local — precisa ter uma sala)"
+                                            >
+                                              <AlertTriangle className="h-2.5 w-2.5 text-amber-600" />
+                                              Sem sala
+                                            </span>
+                                          )}
                                           {isValidDrop && isDraggedOfferedHere && (
                                             <span className="text-[9px] font-bold text-emerald-700">
                                               Oferta
@@ -3653,6 +3737,7 @@ export function AdminDashboard({
                                             day.key,
                                             slot.id
                                           );
+                                          const isNoRoom = tLocs.length === 0;
                                           const explicitSlotLoc =
                                             getExplicitSlotLocation(
                                               t,
@@ -3755,23 +3840,27 @@ export function AdminDashboard({
                                               }}
                                               className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${
                                                 chipTheme
-                                                  ? `${chipTheme.badge} ${!origHas ? 'border-dashed' : ''}`
-                                                  : origHas
-                                                    ? 'border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200/70'
-                                                    : 'border-dashed border-sky-300 bg-sky-50 text-sky-900'
+                                                  ? `${chipTheme.badge} ${!origHas || isNoRoom ? 'border-dashed' : ''}`
+                                                  : isNoRoom
+                                                    ? 'border-dashed border-amber-400 bg-amber-50/90 text-amber-950 hover:bg-amber-100/80'
+                                                    : origHas
+                                                      ? 'border-slate-200 bg-slate-100 text-slate-800 hover:bg-slate-200/70'
+                                                      : 'border-dashed border-sky-300 bg-sky-50 text-sky-900'
                                               } ${
                                                 tCellRoomConflicts.length > 0
                                                   ? 'ring-1 ring-rose-500'
                                                   : tCellOverlaps.length > 0
                                                     ? 'ring-1 ring-amber-500'
-                                                    : ''
+                                                    : isNoRoom && chipTheme
+                                                      ? 'ring-1 ring-amber-400'
+                                                      : ''
                                               }`}
                                               title={`${t.name} (${t.subjects})${
                                                 slotGroup ? ` • Grupo: ${slotGroup}` : ''
-                                              } • ${explicitSlotLoc ? 'Sala deste horário' : 'Local'}: ${
-                                                tLocs.length > 0
-                                                  ? tLocs.join(' | ')
-                                                  : 'Sem local de aula definido'
+                                              } • ${
+                                                isNoRoom
+                                                  ? 'Sem sala (disponível, precisa definir uma sala — não ocupa nenhum local)'
+                                                  : `${explicitSlotLoc ? 'Sala deste horário' : 'Local'}: ${tLocs.join(' | ')}`
                                               }${
                                                 tCellRoomConflicts.length > 0
                                                   ? ' • CONFLITO DE SALA'
@@ -3801,6 +3890,11 @@ export function AdminDashboard({
                                               {explicitSlotLoc && (
                                                 <span className="rounded bg-white/85 border border-current/25 px-1 py-0.2 text-[8.5px] font-bold leading-none truncate max-w-[54px] shrink-0">
                                                   {explicitSlotLoc}
+                                                </span>
+                                              )}
+                                              {isNoRoom && (
+                                                <span className="rounded bg-amber-200/95 border border-amber-400/80 px-1 py-0.2 text-[8.5px] font-bold text-amber-950 leading-none shrink-0">
+                                                  Sem sala
                                                 </span>
                                               )}
                                               {extraLocs.map((extraLoc) => (
@@ -4024,7 +4118,7 @@ export function AdminDashboard({
                   className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 h-full"
                 >
                   <option value="all">Todos os locais</option>
-                  <option value="__none__">Sem local definido</option>
+                  <option value="__none__">Sem sala (precisa definir)</option>
                   {allAvailableLocationTags.map((tag) => (
                     <option key={tag} value={tag}>
                       {tag}
@@ -4810,10 +4904,18 @@ export function AdminDashboard({
                     {SEGMENTS[selectedCellData.segment].name}
                   </span>
                   {selectedCellData.locationKeyFilter && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                        selectedCellData.locationKeyFilter === '__unassigned__' ||
+                        selectedCellData.locationKeyFilter === '__none__'
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      }`}
+                    >
                       <MapPin className="h-3 w-3 shrink-0" />
-                      {selectedCellData.locationKeyFilter === '__unassigned__'
-                        ? 'Sem local definido'
+                      {selectedCellData.locationKeyFilter === '__unassigned__' ||
+                      selectedCellData.locationKeyFilter === '__none__'
+                        ? 'Sem sala (precisa definir)'
                         : selectedCellData.locationKeyFilter}
                     </span>
                   )}
@@ -4873,6 +4975,7 @@ export function AdminDashboard({
                       visibleIds.has(rc.teacherB.id)) &&
                     (!selectedCellData.locationKeyFilter ||
                       selectedCellData.locationKeyFilter === '__unassigned__' ||
+                      selectedCellData.locationKeyFilter === '__none__' ||
                       rc.location.toLowerCase() ===
                         selectedCellData.locationKeyFilter.toLowerCase())
                 );
@@ -4911,7 +5014,9 @@ export function AdminDashboard({
                   const isMovingThis = cellMoveTeacherId === t.id;
                   const isEditingSiglaThis = cellSiglaTeacherId === t.id;
                   const isEditingSlotLocThis = cellSlotLocTeacherId === t.id;
-                  const tLocations = t.locations ?? [];
+                  const tLocations = (t.locations ?? []).filter(
+                    (l) => l.trim() && !isNoRoomLocation(l)
+                  );
                   const effectiveSlotLocs = getEffectiveSlotLocations(
                     t,
                     selectedCellData.segment,
@@ -4924,6 +5029,13 @@ export function AdminDashboard({
                     selectedCellData.day,
                     selectedCellData.slot.id
                   );
+                  const explicitNoRoom = isSlotExplicitlyWithoutRoom(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+                  const isCellNoRoom = effectiveSlotLocs.length === 0;
                   const tGroups = t.groups ?? [];
                   const explicitSlotGroup =
                     t.slotGroups?.[
@@ -5034,15 +5146,21 @@ export function AdminDashboard({
                           </span>
                           <span
                             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                              primaryLocTheme
-                                ? primaryLocTheme.badge
-                                : 'border-slate-200 bg-slate-50 text-slate-600'
+                              isCellNoRoom
+                                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                : primaryLocTheme
+                                  ? primaryLocTheme.badge
+                                  : 'border-slate-200 bg-slate-50 text-slate-600'
                             }`}
                           >
-                            <MapPin className="h-3 w-3 shrink-0" />
+                            {isCellNoRoom ? (
+                              <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
+                            ) : (
+                              <MapPin className="h-3 w-3 shrink-0" />
+                            )}
                             {effectiveSlotLocs.length > 0
                               ? effectiveSlotLocs.join(', ')
-                              : 'Sem local definido'}
+                              : 'Sem sala (precisa ter uma)'}
                           </span>
                           {!offeredThisSlot && (
                             <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
@@ -5062,6 +5180,15 @@ export function AdminDashboard({
                           Abrir grade completa →
                         </button>
                       </div>
+                      {isCellNoRoom && (
+                        <div className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-dashed border-amber-300 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                          <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>
+                            Professor disponível neste horário, mas está{' '}
+                            <strong>sem sala</strong> (não ocupa nenhum local — precisa definir uma sala abaixo).
+                          </span>
+                        </div>
+                      )}
                       {tRoomConflicts.length > 0 && (
                         <div className="text-[11px] font-medium text-rose-900 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 space-y-0.5">
                           <div className="font-bold flex items-center gap-1.5">
@@ -5121,9 +5248,11 @@ export function AdminDashboard({
                         </button>
                         <div
                           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
-                            explicitSlotLoc
-                              ? 'border-emerald-700 bg-emerald-700 text-white'
-                              : 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                            isCellNoRoom
+                              ? 'border-amber-400 bg-amber-50 text-amber-950'
+                              : explicitSlotLoc
+                                ? 'border-emerald-700 bg-emerald-700 text-white'
+                                : 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
                           }`}
                           title="Escolha a sala específica deste professor apenas para esta célula"
                         >
@@ -5131,7 +5260,7 @@ export function AdminDashboard({
                           <span>Sala:</span>
                           <select
                             aria-label={`Sala de ${t.name} neste horário`}
-                            value={explicitSlotLoc}
+                            value={explicitNoRoom ? NO_ROOM_SLOT_VALUE : explicitSlotLoc}
                             onChange={(e) => {
                               const val = e.target.value;
                               if (val === '__new__') {
@@ -5143,16 +5272,23 @@ export function AdminDashboard({
                               void handleSetCellTeacherLocation(t, val);
                             }}
                             className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold cursor-pointer focus:outline-none ${
-                              explicitSlotLoc
-                                ? 'border-emerald-500 bg-white text-emerald-950'
-                                : 'border-emerald-200 bg-white text-slate-800'
+                              isCellNoRoom
+                                ? 'border-amber-400 bg-white text-amber-950'
+                                : explicitSlotLoc
+                                  ? 'border-emerald-500 bg-white text-emerald-950'
+                                  : 'border-emerald-200 bg-white text-slate-800'
                             }`}
                           >
                             <option value="">
-                              Padrão (
-                              {tLocations.length > 0 ? tLocations.join(', ') : 'Sem local'}
-                              )
+                              {tLocations.length > 0
+                                ? `Padrão (${tLocations.join(', ')})`
+                                : 'Sem sala (precisa definir)'}
                             </option>
+                            {tLocations.length > 0 && (
+                              <option value={NO_ROOM_SLOT_VALUE}>
+                                Sem sala (não ocupa local)
+                              </option>
+                            )}
                             {allAvailableLocationTags.map((tag) => (
                               <option key={tag} value={tag}>
                                 {tag}
@@ -6113,8 +6249,9 @@ export function AdminDashboard({
                             })}
                           </div>
                         ) : (
-                          <div className="text-[11px] text-slate-300 italic">
-                            Sem local de aula definido
+                          <div className="inline-flex items-center gap-1 rounded-md border border-dashed border-amber-400/70 bg-amber-950/60 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+                            <AlertTriangle className="h-3 w-3 text-amber-400 shrink-0" />
+                            Sem sala (precisa definir — não ocupa local)
                           </div>
                         )}
                       </>
