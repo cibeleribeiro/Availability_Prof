@@ -365,12 +365,16 @@ export function AdminDashboard({
 
   const applyingCloudPrefsRef = useRef(false);
   const prefsReadyToPushRef = useRef(false);
+  const lastLocalPrefEditAtRef = useRef(0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       prefsReadyToPushRef.current = true;
     }, 600);
     const unsub = subscribeAdminPreferences((cloudPrefs) => {
+      if (Date.now() - lastLocalPrefEditAtRef.current < 1500) {
+        return;
+      }
       applyingCloudPrefsRef.current = true;
       if (cloudPrefs.matrixSegment) setMatrixSegment(cloudPrefs.matrixSegment);
       if (typeof cloudPrefs.restrictDragToOriginal === 'boolean') {
@@ -416,6 +420,7 @@ export function AdminDashboard({
     if (!isFirebaseConfigured || applyingCloudPrefsRef.current || !prefsReadyToPushRef.current) {
       return;
     }
+    lastLocalPrefEditAtRef.current = Date.now();
     const timer = window.setTimeout(() => {
       void saveAdminPreferences({
         matrixSegment,
@@ -437,6 +442,7 @@ export function AdminDashboard({
     cellLabelMode,
     cellColorMode,
     showFreeSpaces,
+    showWithoutGroup,
   ]);
 
   const [syncingLocalToCloud, setSyncingLocalToCloud] = useState(false);
