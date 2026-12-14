@@ -459,7 +459,20 @@ export function AdminTeacherScheduleModal({
       editingLocationCell.day,
       editingLocationCell.slotId
     );
-    if (clean) {
+    if (clean === NO_ROOM_SLOT_VALUE || (clean && isNoRoomLocation(clean))) {
+      const hasDefaultLoc = (teacher.locations ?? []).some(
+        (l) => l.trim() && !isNoRoomLocation(l)
+      );
+      setDraftSlotLocations((prev) => {
+        const next = { ...prev };
+        if (hasDefaultLoc) {
+          next[key] = NO_ROOM_SLOT_VALUE;
+        } else {
+          delete next[key];
+        }
+        return next;
+      });
+    } else if (clean) {
       await onCreateLocationTag(clean);
       setDraftSlotLocations((prev) => ({ ...prev, [key]: clean }));
     } else {
@@ -841,6 +854,17 @@ export function AdminTeacherScheduleModal({
                       {(teacher.locations ?? []).length > 0
                         ? ` (${(teacher.locations ?? []).join(', ')})`
                         : ' (Sem local)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAssignDraftLocation(NO_ROOM_SLOT_VALUE)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        isNoRoomLocation(selectedRoom)
+                          ? 'border-amber-500 bg-amber-100 text-amber-950 ring-2 ring-amber-400/50'
+                          : 'border-dashed border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                      }`}
+                    >
+                      Sem local (não ocupa sala)
                     </button>
                     {availableLocationTags.map((tag) => {
                       const active =
@@ -1523,19 +1547,13 @@ export function AdminTeacherScheduleModal({
                                                             !isNoRoomLocation(l)
                                                         )
                                                         .join(', ')})`
-                                                    : 'Sem sala (precisa definir)'}
+                                                    : 'Sem local / Sem sala (definir)'}
                                                 </option>
-                                                {(teacher.locations ?? []).some(
-                                                  (l) =>
-                                                    l.trim() &&
-                                                    !isNoRoomLocation(l)
-                                                ) && (
-                                                  <option
-                                                    value={NO_ROOM_SLOT_VALUE}
-                                                  >
-                                                    Sem sala (não ocupa local)
-                                                  </option>
-                                                )}
+                                                <option
+                                                  value={NO_ROOM_SLOT_VALUE}
+                                                >
+                                                  Sem local (não ocupa sala)
+                                                </option>
                                                 {availableLocationTags.map((tag) => (
                                                   <option key={tag} value={tag}>
                                                     {tag}

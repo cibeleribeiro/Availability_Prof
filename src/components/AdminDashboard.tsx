@@ -1025,6 +1025,8 @@ export function AdminDashboard({
         locationName === '__default__'
           ? ''
           : locationName.trim().replace(/\s+/g, ' ');
+      const markedNoRoom =
+        clean === NO_ROOM_SLOT_VALUE || (clean !== '' && isNoRoomLocation(clean));
       if (clean) {
         updated = await setTeacherSlotLocation(
           updated,
@@ -1035,16 +1037,20 @@ export function AdminDashboard({
         );
       }
       recordAdminChange(
-        clean
-          ? `Alocar ${teacher.name} em "${clean}" (${getDayShort(day)} ${slotLabel})`
-          : `Alocar ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
+        markedNoRoom
+          ? `Alocar ${teacher.name} como Sem local (${getDayShort(day)} ${slotLabel})`
+          : clean
+            ? `Alocar ${teacher.name} em "${clean}" (${getDayShort(day)} ${slotLabel})`
+            : `Alocar ${teacher.name} (${getDayShort(day)} ${slotLabel})`,
         before,
         updated
       );
       showToast(
-        clean
-          ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} na sala "${clean}".`
-          : `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel}.`
+        markedNoRoom
+          ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} como "Sem local / Sem sala" (não ocupa nenhuma sala).`
+          : clean
+            ? `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel} na sala "${clean}".`
+            : `${teacher.name} alocado(a) em ${getDayShort(day)} ${slotLabel}.`
       );
     } catch (err) {
       console.error('Erro ao alocar horário com sala:', err);
@@ -1662,6 +1668,9 @@ export function AdminDashboard({
       selectedCellData.slot.id
     );
     const chosenRoom = cellAddLocation.trim().replace(/\s+/g, ' ');
+    const markedNoRoom =
+      chosenRoom === NO_ROOM_SLOT_VALUE ||
+      (chosenRoom !== '' && isNoRoomLocation(chosenRoom));
     if (chosenRoom) {
       updated = await setTeacherSlotLocation(
         updated,
@@ -1672,18 +1681,22 @@ export function AdminDashboard({
       );
     }
     recordAdminChange(
-      chosenRoom
-        ? `Adicionar ${targetTeacher.name} em "${chosenRoom}" (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
-        : `Adicionar ${targetTeacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+      markedNoRoom
+        ? `Adicionar ${targetTeacher.name} como Sem local (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+        : chosenRoom
+          ? `Adicionar ${targetTeacher.name} em "${chosenRoom}" (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`
+          : `Adicionar ${targetTeacher.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
       before,
       updated
     );
     setCellAddTeacherId('');
     setCellAddLocation(selectedCellRef?.preferredLocation ?? '');
     showToast(
-      chosenRoom
-        ? `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} na sala "${chosenRoom}".`
-        : `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+      markedNoRoom
+        ? `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} como "Sem local / Sem sala" (não ocupa nenhuma sala).`
+        : chosenRoom
+          ? `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label} na sala "${chosenRoom}".`
+          : `${targetTeacher.name} adicionado(a) em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
     );
   }
 
@@ -5282,13 +5295,11 @@ export function AdminDashboard({
                             <option value="">
                               {tLocations.length > 0
                                 ? `Padrão (${tLocations.join(', ')})`
-                                : 'Sem sala (precisa definir)'}
+                                : 'Sem local / Sem sala (definir)'}
                             </option>
-                            {tLocations.length > 0 && (
-                              <option value={NO_ROOM_SLOT_VALUE}>
-                                Sem sala (não ocupa local)
-                              </option>
-                            )}
+                            <option value={NO_ROOM_SLOT_VALUE}>
+                              Sem local (não ocupa sala)
+                            </option>
                             {allAvailableLocationTags.map((tag) => (
                               <option key={tag} value={tag}>
                                 {tag}
@@ -5411,12 +5422,25 @@ export function AdminDashboard({
                               type="button"
                               onClick={() => handleSetCellTeacherLocation(t, '')}
                               className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                                !explicitSlotLoc
+                                !explicitSlotLoc && !explicitNoRoom
                                   ? 'border-slate-900 bg-slate-900 text-white'
                                   : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
                               }`}
                             >
                               Usar padrão do professor
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSetCellTeacherLocation(t, NO_ROOM_SLOT_VALUE)
+                              }
+                              className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                                explicitNoRoom || isCellNoRoom
+                                  ? 'border-amber-500 bg-amber-100 text-amber-950 ring-2 ring-amber-400/50'
+                                  : 'border-dashed border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+                              }`}
+                            >
+                              Sem local (não ocupa sala)
                             </button>
                             {allAvailableLocationTags.map((tag) => {
                               const active =
@@ -5554,7 +5578,10 @@ export function AdminDashboard({
                       <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-900">
                         <MapPin className="h-3 w-3" />
                         Sala selecionada:{' '}
-                        {cellAddLocation || selectedCellRef?.preferredLocation}
+                        {(cellAddLocation || selectedCellRef?.preferredLocation) ===
+                        NO_ROOM_SLOT_VALUE
+                          ? 'Sem local (não ocupa sala)'
+                          : cellAddLocation || selectedCellRef?.preferredLocation}
                       </span>
                     )}
                   </div>
@@ -5600,12 +5627,16 @@ export function AdminDashboard({
                       className="sm:w-48 rounded-xl border border-emerald-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-emerald-500 focus:outline-none"
                     >
                       <option value="">Sala padrão do professor</option>
+                      <option value={NO_ROOM_SLOT_VALUE}>
+                        Sem local (não ocupa sala)
+                      </option>
                       {allAvailableLocationTags.map((tag) => (
                         <option key={tag} value={tag}>
                           Na sala: {tag}
                         </option>
                       ))}
                       {cellAddLocation &&
+                        cellAddLocation !== NO_ROOM_SLOT_VALUE &&
                         !allAvailableLocationTags.some(
                           (tag) => tag.toLowerCase() === cellAddLocation.toLowerCase()
                         ) && (

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, Edit3, MapPin, Plus, X } from 'lucide-react';
-import { getLocationColorTheme } from '../data/schedules';
+import { getLocationColorTheme, isNoRoomLocation } from '../data/schedules';
 
 interface LocationTagPickerProps {
   selectedTags: string[];
@@ -46,6 +46,12 @@ export function LocationTagPicker({
     e.preventDefault();
     const clean = newTagName.trim().replace(/\s+/g, ' ');
     if (!clean) return;
+
+    if (isNoRoomLocation(clean)) {
+      onChangeTags([]);
+      setNewTagName('');
+      return;
+    }
 
     await onCreateTag(clean);
     if (!selectedLower.has(clean.toLowerCase())) {
@@ -97,8 +103,9 @@ export function LocationTagPicker({
             })}
           </div>
         ) : (
-          <div className="text-[11px] text-slate-400 italic">
-            Nenhum local atribuído ainda. Clique abaixo para adicionar.
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-amber-400 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+            <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+            Sem local (não ocupa nenhuma sala — precisa definir)
           </div>
         )}
       </div>
@@ -109,6 +116,23 @@ export function LocationTagPicker({
           Clique no local para vincular ao professor{onRenameCatalogTag || onDeleteCatalogTag ? ' (ou edite/exclua nos ícones)' : ''}:
         </span>
         <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => onChangeTags([])}
+            title="Marcar professor como Sem local (não ocupa nenhuma sala)"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+              selectedTags.length === 0
+                ? 'border-amber-400 bg-amber-100 text-amber-950 ring-2 ring-amber-400/50 shadow-2xs'
+                : 'border-dashed border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80'
+            }`}
+          >
+            {selectedTags.length === 0 ? (
+              <Check className="h-3 w-3 shrink-0" />
+            ) : (
+              <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+            )}
+            <span>Sem local</span>
+          </button>
           {availableTags.map((tag) => {
             const active = selectedLower.has(tag.trim().toLowerCase());
             const theme = getLocationColorTheme(tag, availableTags);

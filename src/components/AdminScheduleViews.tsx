@@ -767,12 +767,16 @@ export function AdminByTeacherView({
                 <option value="">
                   Padrão ({tLocations.length > 0 ? tLocations.join(', ') : 'Sem local'})
                 </option>
+                <option value={NO_ROOM_SLOT_VALUE}>
+                  Sem local (não ocupa sala)
+                </option>
                 {allAvailableLocationTags.map((tag) => (
                   <option key={tag} value={tag}>
                     Sala: {tag}
                   </option>
                 ))}
                 {quickRoom &&
+                  quickRoom !== NO_ROOM_SLOT_VALUE &&
                   !allAvailableLocationTags.some(
                     (tag) => tag.toLowerCase() === quickRoom.toLowerCase()
                   ) && <option value={quickRoom}>Sala: {quickRoom}</option>}
@@ -1246,16 +1250,12 @@ export function AdminByTeacherView({
                                                     );
                                                     return realDefs.length > 0
                                                       ? `Padrão (${realDefs.join(', ')})`
-                                                      : 'Sem sala (definir)';
+                                                      : 'Sem local / Sem sala (definir)';
                                                   })()}
                                                 </option>
-                                                {(activeTeacher.locations ?? []).some(
-                                                  (l) => l.trim() && !isNoRoomLocation(l)
-                                                ) && (
-                                                  <option value={NO_ROOM_SLOT_VALUE}>
-                                                    Sem sala (não ocupa local)
-                                                  </option>
-                                                )}
+                                                <option value={NO_ROOM_SLOT_VALUE}>
+                                                  Sem local (não ocupa sala)
+                                                </option>
                                                 {allAvailableLocationTags.map((tag) => (
                                                   <option key={tag} value={tag}>
                                                     {tag}
@@ -1355,6 +1355,9 @@ export function AdminByTeacherView({
                                                 ? activeTeacher.locations!.join(', ')
                                                 : 'Sem local'}
                                               )
+                                            </option>
+                                            <option value={NO_ROOM_SLOT_VALUE}>
+                                              Sem local (não ocupa sala)
                                             </option>
                                             {allAvailableLocationTags.map((tag) => (
                                               <option key={tag} value={tag}>
