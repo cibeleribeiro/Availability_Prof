@@ -1811,6 +1811,7 @@ export interface CloudAdminPreferences {
   cellColorMode?: 'subject' | 'location';
   showFreeSpaces?: boolean;
   showWithoutGroup?: boolean;
+  showWithoutRoom?: boolean;
   updatedAt?: string;
 }
 

@@ -189,6 +189,7 @@ export function AdminDashboard({
     cellColorMode?: CellColorMode;
     showFreeSpaces?: boolean;
     showWithoutGroup?: boolean;
+    showWithoutRoom?: boolean;
   }>(() => {
     try {
       const raw = localStorage.getItem('gradedocente_admin_prefs_v1');
@@ -362,6 +363,9 @@ export function AdminDashboard({
   const [showWithoutGroup, setShowWithoutGroup] = useState<boolean>(
     adminPrefsInit.showWithoutGroup ?? true
   );
+  const [showWithoutRoom, setShowWithoutRoom] = useState<boolean>(
+    adminPrefsInit.showWithoutRoom ?? true
+  );
 
   const applyingCloudPrefsRef = useRef(false);
   const prefsReadyToPushRef = useRef(false);
@@ -388,6 +392,9 @@ export function AdminDashboard({
       if (typeof cloudPrefs.showWithoutGroup === 'boolean') {
         setShowWithoutGroup(cloudPrefs.showWithoutGroup);
       }
+      if (typeof cloudPrefs.showWithoutRoom === 'boolean') {
+        setShowWithoutRoom(cloudPrefs.showWithoutRoom);
+      }
       window.setTimeout(() => {
         applyingCloudPrefsRef.current = false;
       }, 0);
@@ -411,6 +418,7 @@ export function AdminDashboard({
           cellColorMode,
           showFreeSpaces,
           showWithoutGroup,
+          showWithoutRoom,
         })
       );
     } catch {
@@ -429,6 +437,7 @@ export function AdminDashboard({
         cellColorMode,
         showFreeSpaces,
         showWithoutGroup,
+        showWithoutRoom,
       }).catch((err) => {
         console.error('Erro ao salvar preferências na nuvem:', err);
       });
@@ -443,6 +452,7 @@ export function AdminDashboard({
     cellColorMode,
     showFreeSpaces,
     showWithoutGroup,
+    showWithoutRoom,
   ]);
 
   const [syncingLocalToCloud, setSyncingLocalToCloud] = useState(false);
@@ -1183,6 +1193,17 @@ export function AdminDashboard({
         ) {
           return false;
         }
+        if (
+          !showWithoutRoom &&
+          getEffectiveSlotLocations(
+            t,
+            selectedCellRef.segment,
+            selectedCellRef.day,
+            selectedCellRef.slotId
+          ).length === 0
+        ) {
+          return false;
+        }
         if (q) {
           const allLocs = getAllTeacherLocations(t);
           const matchesQuery =
@@ -1223,6 +1244,7 @@ export function AdminDashboard({
     selectedAgrupadas,
     selectedGrupos,
     showWithoutGroup,
+    showWithoutRoom,
   ]);
 
   const allRoomConflicts = useMemo(
@@ -1360,6 +1382,21 @@ export function AdminDashboard({
             : (t.groups ?? []).some((g) => g.trim().length > 0);
         if (!hasGroupedSlot) return false;
       }
+      if (!showWithoutRoom) {
+        const activeMatrixSlots = DAYS.flatMap((d) =>
+          (t.availability[matrixSegment]?.[d.key] ?? []).map((slotId) => ({
+            day: d.key,
+            slotId,
+          }))
+        );
+        const hasRoomedSlot =
+          activeMatrixSlots.length > 0
+            ? activeMatrixSlots.some(
+                (s) => getEffectiveSlotLocations(t, matrixSegment, s.day, s.slotId).length > 0
+              )
+            : allLocs.length > 0;
+        if (!hasRoomedSlot) return false;
+      }
       if (!q) return true;
       return (
         t.name.toLowerCase().includes(q) ||
@@ -1376,6 +1413,7 @@ export function AdminDashboard({
     selectedAgrupadas,
     selectedGrupos,
     showWithoutGroup,
+    showWithoutRoom,
   ]);
 
   function handleUnlock(e: React.FormEvent) {
@@ -3322,6 +3360,18 @@ export function AdminDashboard({
                   />
                   <span>Mostrar sem turma/grupo</span>
                 </label>
+                <label
+                  className="no-print inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none"
+                  title="Quando marcado, mostra também disponibilidades de professores que ainda não possuem sala atribuída."
+                >
+                  <input
+                    type="checkbox"
+                    checked={showWithoutRoom}
+                    onChange={(e) => setShowWithoutRoom(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>Mostrar sem sala</span>
+                </label>
                 <span
                   className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${currentMatrixSegment.badgeClasses}`}
                 >
@@ -3523,7 +3573,10 @@ export function AdminDashboard({
                                 ) &&
                                 (showWithoutGroup ||
                                   getSlotGroup(t, matrixSegment, day.key, slot.id).trim().length >
-                                    0)
+                                    0) &&
+                                (showWithoutRoom ||
+                                  getEffectiveSlotLocations(t, matrixSegment, day.key, slot.id)
+                                    .length > 0)
                             );
 
                             const cellRoomConflicts =
@@ -4130,6 +4183,8 @@ export function AdminDashboard({
           onChangeRestrictDragToOriginal={setRestrictDragToOriginal}
           showWithoutGroup={showWithoutGroup}
           onChangeShowWithoutGroup={setShowWithoutGroup}
+          showWithoutRoom={showWithoutRoom}
+          onChangeShowWithoutRoom={setShowWithoutRoom}
           onMoveTeacherSlot={handleMoveTeacherSlotFromView}
           onCreateLocationTag={handleCreateLocationTag}
           onRenameLocationTag={handleRenameLocationTag}

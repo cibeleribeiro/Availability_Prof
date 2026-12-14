@@ -1561,6 +1561,7 @@ function OverlaidLocationTimeline({
   cellColorMode,
   restrictDragToOriginal,
   showWithoutGroup = true,
+  showWithoutRoom = true,
   selectedAgrupadas = [],
   selectedGrupos = [],
   onMoveTeacherSlot,
@@ -1577,6 +1578,7 @@ function OverlaidLocationTimeline({
   cellColorMode: CellColorMode;
   restrictDragToOriginal: boolean;
   showWithoutGroup?: boolean;
+  showWithoutRoom?: boolean;
   selectedAgrupadas?: string[];
   selectedGrupos?: string[];
   onMoveTeacherSlot: (
@@ -1630,6 +1632,12 @@ function OverlaidLocationTimeline({
               continue;
             }
             if (
+              !showWithoutRoom &&
+              getEffectiveSlotLocations(t, seg.key, day.key, id).length === 0
+            ) {
+              continue;
+            }
+            if (
               !slotMatchesAgrupadaGrupoFilter(
                 t,
                 seg.key,
@@ -1658,7 +1666,7 @@ function OverlaidLocationTimeline({
       }
     }
     return list;
-  }, [groupTeachers, locationKey, selectedAgrupadas, selectedGrupos]);
+  }, [groupTeachers, locationKey, selectedAgrupadas, selectedGrupos, showWithoutGroup, showWithoutRoom]);
 
   const { roomConflictPairs, teacherOverlapPairs } = useMemo(() => {
     let roomPairs = 0;
@@ -2282,6 +2290,8 @@ interface AdminByLocationViewProps {
   onChangeRestrictDragToOriginal: (value: boolean) => void;
   showWithoutGroup?: boolean;
   onChangeShowWithoutGroup?: (value: boolean) => void;
+  showWithoutRoom?: boolean;
+  onChangeShowWithoutRoom?: (value: boolean) => void;
   onMoveTeacherSlot: (
     teacher: TeacherRecord,
     fromSegment: SegmentKey,
@@ -2332,6 +2342,8 @@ export function AdminByLocationView({
   onChangeRestrictDragToOriginal,
   showWithoutGroup = true,
   onChangeShowWithoutGroup,
+  showWithoutRoom = true,
+  onChangeShowWithoutRoom,
   onMoveTeacherSlot,
   onCreateLocationTag,
   onRenameLocationTag,
@@ -2402,7 +2414,9 @@ export function AdminByLocationView({
                 activeGrupos
               ) &&
               (showWithoutGroup ||
-                getSlotGroup(t, segKey, day.key, slotId).trim().length > 0)
+                getSlotGroup(t, segKey, day.key, slotId).trim().length > 0) &&
+              (showWithoutRoom ||
+                getEffectiveSlotLocations(t, segKey, day.key, slotId).length > 0)
             ) {
               c += 1;
             }
@@ -2420,7 +2434,7 @@ export function AdminByLocationView({
             (l) => l.toLowerCase() === low
           );
           if (!hasLoc) return false;
-          if (!hasGroupFilter && showWithoutGroup) return true;
+          if (!hasGroupFilter && showWithoutGroup && showWithoutRoom) return true;
           return countLocSlotsForTeacher(t, tag) > 0;
         })
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -2443,7 +2457,7 @@ export function AdminByLocationView({
           getAllTeacherLocations(t).length === 0 ||
           countLocSlotsForTeacher(t, '__none__') > 0;
         if (!matchesNone) return false;
-        if (!hasGroupFilter && showWithoutGroup) return true;
+        if (!hasGroupFilter && showWithoutGroup && showWithoutRoom) return true;
         return countLocSlotsForTeacher(t, '__none__') > 0;
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -2461,11 +2475,11 @@ export function AdminByLocationView({
     }
 
     return groups;
-  }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos, showWithoutGroup]);
+  }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos, showWithoutGroup, showWithoutRoom]);
 
   const displayedGroups = useMemo(() => {
     if (selectedLocation === 'all') {
-      if (hasGroupFilter || !showWithoutGroup) {
+      if (hasGroupFilter || !showWithoutGroup || !showWithoutRoom) {
         return locationGroups.filter((g) => g.totalSlots > 0);
       }
       // Ao ver todos os locais, exibe primeiro os que possuem professores vinculados
@@ -2475,7 +2489,7 @@ export function AdminByLocationView({
     return locationGroups.filter(
       (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
     );
-  }, [locationGroups, selectedLocation, hasGroupFilter, showWithoutGroup]);
+  }, [locationGroups, selectedLocation, hasGroupFilter, showWithoutGroup, showWithoutRoom]);
 
   const segmentsToInspect = useMemo(
     () =>
@@ -2636,6 +2650,20 @@ export function AdminByLocationView({
                   className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
                 />
                 <span>Mostrar sem turma/grupo</span>
+              </label>
+            )}
+            {onChangeShowWithoutRoom && (
+              <label
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer select-none"
+                title="Quando marcado, mostra também disponibilidades de professores que ainda não possuem sala atribuída."
+              >
+                <input
+                  type="checkbox"
+                  checked={showWithoutRoom}
+                  onChange={(e) => onChangeShowWithoutRoom(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <span>Mostrar sem sala</span>
               </label>
             )}
 
@@ -2957,7 +2985,9 @@ export function AdminByLocationView({
                             activeGrupos
                           ) &&
                           (showWithoutGroup ||
-                            getSlotGroup(t, seg.key, d.key, slot.id).trim().length > 0)
+                            getSlotGroup(t, seg.key, d.key, slot.id).trim().length > 0) &&
+                          (showWithoutRoom ||
+                            getEffectiveSlotLocations(t, seg.key, d.key, slot.id).length > 0)
                       )
                     )
                   );
@@ -3185,6 +3215,7 @@ export function AdminByLocationView({
                     cellColorMode={cellColorMode}
                     restrictDragToOriginal={restrictDragToOriginal}
                     showWithoutGroup={showWithoutGroup}
+                    showWithoutRoom={showWithoutRoom}
                     selectedAgrupadas={activeAgrupadas}
                     selectedGrupos={activeGrupos}
                     onMoveTeacherSlot={onMoveTeacherSlot}
@@ -3370,6 +3401,9 @@ export function AdminByLocationView({
                                           ) &&
                                           (showWithoutGroup ||
                                             getSlotGroup(t, seg.key, day.key, slot.id).trim()
+                                              .length > 0) &&
+                                          (showWithoutRoom ||
+                                            getEffectiveSlotLocations(t, seg.key, day.key, slot.id)
                                               .length > 0)
                                       );
 
