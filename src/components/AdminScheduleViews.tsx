@@ -223,6 +223,7 @@ export function AdminByTeacherView({
   const [showAllSegments, setShowAllSegments] = useState(false);
   const [editingLocations, setEditingLocations] = useState(false);
   const [editingGroups, setEditingGroups] = useState(false);
+  const [focusGroupTag, setFocusGroupTag] = useState<string | null>(null);
   const [quickSeg, setQuickSeg] = useState<SegmentKey>('infantil');
   const [quickDay, setQuickDay] = useState<DayKey>('seg');
   const [quickSlotId, setQuickSlotId] = useState<string>('');
@@ -580,10 +581,21 @@ export function AdminByTeacherView({
               tGroups.map((grp) => (
                 <span
                   key={grp}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 pl-2 pr-1 py-0.5 text-[11px] font-bold text-white"
                 >
-                  <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                  <span>{grp}</span>
+                  <button
+                    type="button"
+                    title={`Modificar Agrupada / Grupo "${grp}" de ${activeTeacher.name}`}
+                    onClick={() => {
+                      setFocusGroupTag(grp);
+                      setEditingGroups(true);
+                      setEditingLocations(false);
+                    }}
+                    className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                  >
+                    <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                    <span>{grp}</span>
+                  </button>
                   <button
                     type="button"
                     title={`Remover grupo "${grp}" de ${activeTeacher.name}`}
@@ -597,7 +609,7 @@ export function AdminByTeacherView({
                     }
                     className="ml-0.5 rounded p-0.5 hover:bg-white/20 transition cursor-pointer no-print"
                   >
-                    <X className="h-2.5 w-2.5" />
+                    <X className="h-3 w-3" />
                   </button>
                 </span>
               ))
@@ -607,8 +619,14 @@ export function AdminByTeacherView({
             <button
               type="button"
               onClick={() => {
-                setEditingGroups((v) => !v);
-                setEditingLocations(false);
+                if (editingGroups) {
+                  setEditingGroups(false);
+                  setFocusGroupTag(null);
+                } else {
+                  setFocusGroupTag(null);
+                  setEditingGroups(true);
+                  setEditingLocations(false);
+                }
               }}
               className={`no-print inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
                 editingGroups
@@ -617,7 +635,7 @@ export function AdminByTeacherView({
               }`}
             >
               <Plus className="h-3 w-3" />
-              {editingGroups ? 'Fechar grupos' : 'Adicionar grupo'}
+              {editingGroups ? 'Fechar grupos' : 'Editar Agrupada / Grupo'}
             </button>
           </div>
 
@@ -679,11 +697,14 @@ export function AdminByTeacherView({
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                 <Tag className="h-3.5 w-3.5 text-indigo-600" />
-                Grupo(s) de {activeTeacher.name} (aplicado automaticamente nas grades)
+                Agrupada e Grupo(s) de {activeTeacher.name} (aplicado automaticamente nas grades)
               </span>
               <button
                 type="button"
-                onClick={() => setEditingGroups(false)}
+                onClick={() => {
+                  setEditingGroups(false);
+                  setFocusGroupTag(null);
+                }}
                 className="text-xs font-semibold text-slate-700 hover:text-slate-900 cursor-pointer"
               >
                 Concluir
@@ -692,6 +713,9 @@ export function AdminByTeacherView({
             <TeacherGroupPicker
               selectedGroups={tGroups}
               availableSiglas={activeGroupSiglas}
+              availableAgrupadas={availableAgrupadas}
+              availableGrupos={availableGrupos}
+              focusTag={focusGroupTag}
               onChangeGroups={(next) => onChangeTeacherGroups(activeTeacher, next)}
               onCreateSigla={onCreateGroupSigla}
               onRenameCatalogSigla={onRenameGroupSigla}

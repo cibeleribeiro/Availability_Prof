@@ -22,6 +22,7 @@ import {
   SEGMENTS,
   SEGMENT_LIST,
   type AvailabilityMap,
+  NO_GROUP_SLOT_VALUE,
   NO_ROOM_SLOT_VALUE,
   type DayKey,
   type SegmentKey,
@@ -30,18 +31,23 @@ import {
   cloneAvailability,
   countSegmentSlots,
   detectOverlaps,
+  extractAgrupadasAndGrupos,
   findAgrupadaGrupoTimeConflict,
   findTeacherMoveConflict,
   getCellOverlaps,
   getDayShort,
   getEffectiveSlotLocations,
+  getExplicitSlotGroup,
   getOriginalAvailability,
   getOriginalSegments,
+  getSlotGroup,
   groupSlotsByPeriod,
   isAvailabilityEqual,
+  isNoGroupTag,
   isNoRoomLocation,
   isSegmentsEqual,
   isSlotAllowedOnDay,
+  isSlotExplicitlyWithoutGroup,
   makeSlotGroupKey,
   normalizeSlotGroups,
 } from '../data/schedules';
@@ -108,6 +114,10 @@ export function AdminTeacherScheduleModal({
   onEditMetadata,
   onNotify,
 }: AdminTeacherScheduleModalProps) {
+  const agrupadaGrupoOptions = useMemo(
+    () => extractAgrupadasAndGrupos(allTeachers, availableGroupSiglas),
+    [allTeachers, availableGroupSiglas]
+  );
   const originalAvailability = useMemo(
     () => getOriginalAvailability(teacher),
     [teacher]
@@ -416,7 +426,9 @@ export function AdminTeacherScheduleModal({
   async function handleAssignDraftSigla(sigla: string) {
     if (!editingSiglaCell) return;
     const clean = sigla.trim().replace(/\s+/g, ' ');
-    if (clean) {
+    const isClearing =
+      clean === '' || clean === NO_GROUP_SLOT_VALUE || isNoGroupTag(clean);
+    if (!isClearing) {
       const agConflict = findAgrupadaGrupoTimeConflict(
         allTeachers,
         { id: teacher.id, groups: teacher.groups, slotGroups: draftSlotGroups },
@@ -438,7 +450,20 @@ export function AdminTeacherScheduleModal({
       editingSiglaCell.day,
       editingSiglaCell.slotId
     );
-    if (clean) {
+    const hasDefaultGroup = (teacher.groups ?? []).some(
+      (g) => g.trim() && !isNoGroupTag(g)
+    );
+    if (clean === NO_GROUP_SLOT_VALUE || (clean && isNoGroupTag(clean))) {
+      setDraftSlotGroups((prev) => {
+        const next = { ...prev };
+        if (hasDefaultGroup) {
+          next[key] = NO_GROUP_SLOT_VALUE;
+        } else {
+          delete next[key];
+        }
+        return next;
+      });
+    } else if (clean) {
       await onCreateGroupSigla(clean);
       setDraftSlotGroups((prev) => ({ ...prev, [key]: clean }));
     } else {
@@ -795,22 +820,49 @@ export function AdminTeacherScheduleModal({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <GroupSiglaPicker
-              selectedSigla={
-                draftSlotGroups[
-                  makeSlotGroupKey(
-                    editingSiglaCell.segment,
-                    editingSiglaCell.day,
-                    editingSiglaCell.slotId
-                  )
-                ] ?? ''
-              }
-              availableSiglas={availableGroupSiglas}
-              onSelectSigla={handleAssignDraftSigla}
-              onRenameCatalogSigla={onRenameGroupSigla}
-              onDeleteCatalogSigla={onDeleteGroupSigla}
-              compact
-            />
+            {(() => {
+              const fakeTeacher = {
+                groups: teacher.groups,
+                slotGroups: draftSlotGroups,
+              };
+              const effectiveSigla = getSlotGroup(
+                fakeTeacher,
+                editingSiglaCell.segment,
+                editingSiglaCell.day,
+                editingSiglaCell.slotId
+              );
+              const explicitSigla = getExplicitSlotGroup(
+                fakeTeacher,
+                editingSiglaCell.segment,
+                editingSiglaCell.day,
+                editingSiglaCell.slotId
+              );
+              const explicitNoGrp = isSlotExplicitlyWithoutGroup(
+                fakeTeacher,
+                editingSiglaCell.segment,
+                editingSiglaCell.day,
+                editingSiglaCell.slotId
+              );
+              const tDefGroups = (teacher.groups ?? []).filter(
+                (g) => g.trim() && !isNoGroupTag(g)
+              );
+              return (
+                <GroupSiglaPicker
+                  selectedSigla={effectiveSigla}
+                  availableSiglas={availableGroupSiglas}
+                  availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+                  availableGrupos={agrupadaGrupoOptions.grupos}
+                  isExplicitOverride={Boolean(explicitSigla)}
+                  isExplicitNoGroup={explicitNoGrp}
+                  hasTeacherDefaultGroup={tDefGroups.length > 0}
+                  teacherDefaultLabel={tDefGroups.join(', ')}
+                  onSelectSigla={handleAssignDraftSigla}
+                  onRenameCatalogSigla={onRenameGroupSigla}
+                  onDeleteCatalogSigla={onDeleteGroupSigla}
+                  compact
+                />
+              );
+            })()}
           </div>
         )}
 
@@ -974,7 +1026,7 @@ export function AdminTeacherScheduleModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
                   <Tag className="h-3.5 w-3.5 text-indigo-600" />
-                  Grupo(s) do professor
+                  Agrupada e Grupo(s) do professor
                 </span>
                 <span className="text-[11px] text-slate-400">
                   Exibido ao lado do nome
@@ -983,8 +1035,53 @@ export function AdminTeacherScheduleModal({
               <TeacherGroupPicker
                 selectedGroups={teacher.groups ?? []}
                 availableSiglas={availableGroupSiglas}
+                availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+                availableGrupos={agrupadaGrupoOptions.grupos}
                 onChangeGroups={async (nextGroups) => {
-                  const updated = await updateTeacherGroups(teacher, nextGroups);
+                  const nextGroupString = nextGroups.join(', ');
+                  const nextSlotGroups: SlotGroupMap = { ...draftSlotGroups };
+                  let clearedCount = 0;
+                  let firstOther = '';
+                  if (nextGroupString.trim()) {
+                    for (const seg of SEGMENT_LIST) {
+                      for (const day of DAYS) {
+                        for (const slotId of draftAvailability[seg.key]?.[day.key] ?? []) {
+                          const slotKey = makeSlotGroupKey(seg.key, day.key, slotId);
+                          if (draftSlotGroups[slotKey]?.trim()) continue;
+                          const agConflict = findAgrupadaGrupoTimeConflict(
+                            allTeachers,
+                            { id: teacher.id, groups: teacher.groups, slotGroups: draftSlotGroups },
+                            seg.key,
+                            day.key,
+                            slotId,
+                            { overrideRawGroup: nextGroupString }
+                          );
+                          if (agConflict) {
+                            nextSlotGroups[slotKey] = NO_GROUP_SLOT_VALUE;
+                            clearedCount += 1;
+                            if (!firstOther) firstOther = agConflict.otherTeacher.name;
+                          }
+                        }
+                      }
+                    }
+                  }
+                  const updated = await updateTeacherGroups(
+                    teacher,
+                    nextGroups,
+                    clearedCount > 0 ? nextSlotGroups : undefined
+                  );
+                  if (clearedCount > 0) {
+                    setDraftSlotGroups(nextSlotGroups);
+                    onNotify(
+                      `Grupo(s) "${nextGroups.join(', ')}" atribuído(s) (${clearedCount} horário(s) ficaram sem grupo para evitar sobreposição com ${firstOther}).`
+                    );
+                  } else {
+                    onNotify(
+                      nextGroups.length > 0
+                        ? `Grupo(s) de ${teacher.name}: ${nextGroups.join(', ')}.`
+                        : `Grupos removidos de ${teacher.name}.`
+                    );
+                  }
                   onRecordHistory?.(
                     `Grupos de ${teacher.name}`,
                     teacher,
@@ -1302,14 +1399,15 @@ export function AdminTeacherScheduleModal({
                                                 <AlertTriangle className="h-3 w-3 text-amber-600 shrink-0" />
                                               )}
                                               {(() => {
-                                                const key = makeSlotGroupKey(
+                                                const cellSigla = getSlotGroup(
+                                                  {
+                                                    groups: teacher.groups,
+                                                    slotGroups: draftSlotGroups,
+                                                  },
                                                   segment.key,
                                                   day.key,
                                                   slot.id
                                                 );
-                                                const cellSigla =
-                                                  draftSlotGroups[key] ||
-                                                  (teacher.groups ?? []).join(', ');
                                                 if (cellSigla) {
                                                   return <GroupTagBadge value={cellSigla} size="xs" />;
                                                 }

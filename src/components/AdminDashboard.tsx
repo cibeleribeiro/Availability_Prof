@@ -47,9 +47,11 @@ import {
   type CellColorMode,
   type CellLabelMode,
   type DayKey,
+  NO_GROUP_SLOT_VALUE,
   NO_ROOM_SLOT_VALUE,
   type OverlapConflict,
   type SegmentKey,
+  type SlotGroupMap,
   type TeacherRecord,
   cloneAvailability,
   countTotalSlots,
@@ -65,6 +67,7 @@ import {
   getDayLabel,
   getDayShort,
   getEffectiveSlotLocations,
+  getExplicitSlotGroup,
   getExplicitSlotLocation,
   getLocationColorTheme,
   getLocationTagClasses,
@@ -74,10 +77,13 @@ import {
   getSubjectColorTheme,
   getTeacherRoomConflictsForCell,
   groupSlotsByPeriod,
+  isNoGroupTag,
   isNoRoomLocation,
   isSlotAllowedOnDay,
+  isSlotExplicitlyWithoutGroup,
   isSlotExplicitlyWithoutRoom,
   isTeacherModifiedByAdmin,
+  makeSlotGroupKey,
   parseGroupTagParts,
   slotMatchesAgrupadaGrupoFilter,
   teacherMatchesAgrupadaGrupoFilter,
@@ -221,6 +227,7 @@ export function AdminDashboard({
   const [, setCustomLocationTags] = useState<string[]>([]);
   const [editingTagsTeacherId, setEditingTagsTeacherId] = useState<string | null>(null);
   const [editingGroupsTeacherId, setEditingGroupsTeacherId] = useState<string | null>(null);
+  const [editingGroupTag, setEditingGroupTag] = useState<string | null>(null);
   const [newGlobalTag, setNewGlobalTag] = useState('');
   const [locMenuOpen, setLocMenuOpen] = useState(false);
   const locMenuRef = useRef<HTMLDivElement | null>(null);
@@ -318,7 +325,7 @@ export function AdminDashboard({
     const combined: string[] = [];
     const add = (raw: string) => {
       const clean = raw.trim().replace(/\s+/g, ' ');
-      if (!clean) return;
+      if (!clean || isNoGroupTag(clean)) return;
       const key = clean.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -901,14 +908,16 @@ export function AdminDashboard({
     sigla: string
   ) {
     if (!selectedCellData) return;
-    if (sigla.trim()) {
+    const clean = sigla.trim().replace(/\s+/g, ' ');
+    const isClearing = clean === '' || clean === NO_GROUP_SLOT_VALUE || isNoGroupTag(clean);
+    if (!isClearing) {
       const conflict = findAgrupadaGrupoTimeConflict(
         teachers,
         teacher,
         selectedCellData.segment,
         selectedCellData.day,
         selectedCellData.slot.id,
-        { overrideRawGroup: sigla }
+        { overrideRawGroup: clean }
       );
       if (conflict) {
         showToast(
@@ -917,26 +926,35 @@ export function AdminDashboard({
         return;
       }
     }
-    const before = cloneTeacherSnapshot(teacher);
-    const updated = await setTeacherSlotGroup(
-      teacher,
-      selectedCellData.segment,
-      selectedCellData.day,
-      selectedCellData.slot.id,
-      sigla
-    );
-    recordAdminChange(
-      sigla.trim()
-        ? `Sigla "${sigla.trim()}" em ${teacher.name}`
-        : `Remover sigla de ${teacher.name}`,
-      before,
-      updated
-    );
-    showToast(
-      sigla.trim()
-        ? `Grupo "${sigla.trim()}" vinculado a ${teacher.name} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
-        : `Sigla removida de ${teacher.name} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
-    );
+    try {
+      const before = cloneTeacherSnapshot(teacher);
+      const updated = await setTeacherSlotGroup(
+        teacher,
+        selectedCellData.segment,
+        selectedCellData.day,
+        selectedCellData.slot.id,
+        clean
+      );
+      recordAdminChange(
+        !isClearing
+          ? `Sigla "${clean}" em ${teacher.name}`
+          : clean === NO_GROUP_SLOT_VALUE
+            ? `Remover grupo desta aula de ${teacher.name}`
+            : `Voltar grupo padrão de ${teacher.name}`,
+        before,
+        updated
+      );
+      showToast(
+        !isClearing
+          ? `Agrupada / Grupo "${clean}" vinculado a ${teacher.name} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+          : clean === NO_GROUP_SLOT_VALUE
+            ? `Agrupada / Grupo removido de ${teacher.name} apenas em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+            : `${teacher.name} voltou para o grupo padrão em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+      );
+    } catch (err) {
+      console.error('Erro ao salvar Agrupada / Grupo da aula:', err);
+      showToast('Erro ao salvar Agrupada / Grupo na Nuvem. Tente novamente.');
+    }
   }
 
   async function handleSetCellTeacherLocation(
@@ -1097,11 +1115,14 @@ export function AdminDashboard({
     nextGroups: string[]
   ) {
     const nextGroupString = nextGroups.join(', ');
+    const nextSlotGroups: SlotGroupMap = { ...(teacher.slotGroups ?? {}) };
+    let conflictClearedCount = 0;
+    let firstConflictTeacher = '';
     if (nextGroupString.trim()) {
       for (const seg of SEGMENT_LIST) {
         for (const day of DAYS) {
           for (const slotId of teacher.availability[seg.key]?.[day.key] ?? []) {
-            const slotKey = `${seg.key}|${day.key}|${slotId}`;
+            const slotKey = makeSlotGroupKey(seg.key, day.key, slotId);
             if (teacher.slotGroups?.[slotKey]?.trim()) continue;
             const agConflict = findAgrupadaGrupoTimeConflict(
               teachers,
@@ -1112,23 +1133,37 @@ export function AdminDashboard({
               { overrideRawGroup: nextGroupString }
             );
             if (agConflict) {
-              showToast(
-                `Bloqueado: "${agConflict.displayTag}" já está com ${agConflict.otherTeacher.name} em ${getDayShort(day.key)} ${agConflict.otherSlot.label} (${SEGMENTS[agConflict.otherSegment].shortName}).`
-              );
-              return;
+              nextSlotGroups[slotKey] = NO_GROUP_SLOT_VALUE;
+              conflictClearedCount += 1;
+              if (!firstConflictTeacher) {
+                firstConflictTeacher = agConflict.otherTeacher.name;
+              }
             }
           }
         }
       }
     }
-    const before = cloneTeacherSnapshot(teacher);
-    const updated = await updateTeacherGroups(teacher, nextGroups);
-    recordAdminChange(`Grupos de ${teacher.name}`, before, updated);
-    showToast(
-      updated.groups && updated.groups.length > 0
-        ? `Grupo(s) de ${teacher.name}: ${updated.groups.join(', ')}.`
-        : `Grupos removidos de ${teacher.name}.`
-    );
+    try {
+      const before = cloneTeacherSnapshot(teacher);
+      const updated = await updateTeacherGroups(
+        teacher,
+        nextGroups,
+        conflictClearedCount > 0 ? nextSlotGroups : undefined
+      );
+      recordAdminChange(`Grupos de ${teacher.name}`, before, updated);
+      if (updated.groups && updated.groups.length > 0) {
+        showToast(
+          conflictClearedCount > 0
+            ? `Grupo(s) "${updated.groups.join(', ')}" atribuído(s) a ${teacher.name} (${conflictClearedCount} horário(s) ficaram sem grupo para evitar sobreposição com ${firstConflictTeacher}).`
+            : `Grupo(s) de ${teacher.name}: ${updated.groups.join(', ')}.`
+        );
+      } else {
+        showToast(`Grupos removidos de ${teacher.name}.`);
+      }
+    } catch (err) {
+      console.error('Erro ao salvar grupos do professor:', err);
+      showToast('Erro ao salvar Agrupada / Grupo do professor na Nuvem. Tente novamente.');
+    }
   }
 
   const manageTeacher = useMemo(
@@ -2258,46 +2293,63 @@ export function AdminDashboard({
         </div>
       </div>
 
-      {/* Notificação */}
-      {statusMessage && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 flex flex-wrap items-center justify-between gap-2 no-print">
-          <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            {statusMessage}
-          </span>
-          <div className="flex items-center gap-2">
-            {undoStack.length > 0 && !statusMessage.startsWith('Desfeito:') && (
+      {/* Notificação flutuante (sempre visível mesmo com pop-up aberto ou página rolada) */}
+      {statusMessage && (() => {
+        const isWarnOrErr =
+          statusMessage.startsWith('Bloqueado:') ||
+          statusMessage.startsWith('Erro') ||
+          statusMessage.startsWith('A nova senha');
+        return (
+          <div
+            role="status"
+            className={`fixed bottom-5 right-5 z-[70] max-w-md rounded-xl border px-4 py-3 text-sm font-medium shadow-xl flex flex-wrap items-center justify-between gap-2 no-print ${
+              isWarnOrErr
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {isWarnOrErr ? (
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              )}
+              <span>{statusMessage}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              {undoStack.length > 0 && !statusMessage.startsWith('Desfeito:') && !isWarnOrErr && (
+                <button
+                  type="button"
+                  disabled={applyingHistory}
+                  onClick={handleUndo}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Voltar
+                </button>
+              )}
+              {redoStack.length > 0 && statusMessage.startsWith('Desfeito:') && (
+                <button
+                  type="button"
+                  disabled={applyingHistory}
+                  onClick={handleRedo}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                  Refazer
+                </button>
+              )}
               <button
                 type="button"
-                disabled={applyingHistory}
-                onClick={handleUndo}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+                onClick={() => setStatusMessage(null)}
+                className={isWarnOrErr ? 'text-amber-700 hover:text-amber-950 cursor-pointer' : 'text-emerald-700 hover:text-emerald-900 cursor-pointer'}
               >
-                <Undo2 className="h-3.5 w-3.5" />
-                Voltar
+                <X className="h-4 w-4" />
               </button>
-            )}
-            {redoStack.length > 0 && statusMessage.startsWith('Desfeito:') && (
-              <button
-                type="button"
-                disabled={applyingHistory}
-                onClick={handleRedo}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
-              >
-                <Redo2 className="h-3.5 w-3.5" />
-                Refazer
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setStatusMessage(null)}
-              className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Cards de resumo */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 no-print">
@@ -4435,8 +4487,19 @@ export function AdminDashboard({
                               key={grp}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-800 bg-slate-900 pl-2 pr-1 py-0.5 text-[11px] font-bold text-white"
                             >
-                              <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
-                              <span>{grp}</span>
+                              <button
+                                type="button"
+                                title={`Modificar Agrupada / Grupo "${grp}" de ${t.name}`}
+                                onClick={() => {
+                                  setEditingGroupTag(grp);
+                                  setEditingGroupsTeacherId(t.id);
+                                  setEditingTagsTeacherId(null);
+                                }}
+                                className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Tag className="h-2.5 w-2.5 shrink-0 opacity-75" />
+                                <span>{grp}</span>
+                              </button>
                               <button
                                 type="button"
                                 title={`Remover grupo "${grp}" de ${t.name}`}
@@ -4463,8 +4526,14 @@ export function AdminDashboard({
                         <button
                           type="button"
                           onClick={() => {
-                            setEditingGroupsTeacherId(isEditingGroups ? null : t.id);
-                            if (!isEditingGroups) setEditingTagsTeacherId(null);
+                            if (isEditingGroups) {
+                              setEditingGroupsTeacherId(null);
+                              setEditingGroupTag(null);
+                            } else {
+                              setEditingGroupTag(null);
+                              setEditingGroupsTeacherId(t.id);
+                              setEditingTagsTeacherId(null);
+                            }
                           }}
                           className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition cursor-pointer ${
                             isEditingGroups
@@ -4473,7 +4542,7 @@ export function AdminDashboard({
                           }`}
                         >
                           <Plus className="h-3 w-3" />
-                          {isEditingGroups ? 'Fechar grupos' : 'Adicionar grupo'}
+                          {isEditingGroups ? 'Fechar grupos' : 'Editar Agrupada / Grupo'}
                         </button>
                       </div>
 
@@ -4518,7 +4587,10 @@ export function AdminDashboard({
                         type="button"
                         onClick={() => {
                           setEditingTagsTeacherId(isEditingTags ? null : t.id);
-                          if (!isEditingTags) setEditingGroupsTeacherId(null);
+                          if (!isEditingTags) {
+                            setEditingGroupsTeacherId(null);
+                            setEditingGroupTag(null);
+                          }
                         }}
                         className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                           isEditingTags
@@ -4532,8 +4604,14 @@ export function AdminDashboard({
                       <button
                         type="button"
                         onClick={() => {
-                          setEditingGroupsTeacherId(isEditingGroups ? null : t.id);
-                          if (!isEditingGroups) setEditingTagsTeacherId(null);
+                          if (isEditingGroups) {
+                            setEditingGroupsTeacherId(null);
+                            setEditingGroupTag(null);
+                          } else {
+                            setEditingGroupTag(null);
+                            setEditingGroupsTeacherId(t.id);
+                            setEditingTagsTeacherId(null);
+                          }
                         }}
                         className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                           isEditingGroups
@@ -4542,7 +4620,7 @@ export function AdminDashboard({
                         }`}
                       >
                         <Tag className="h-3.5 w-3.5" />
-                        {isEditingGroups ? 'Fechar grupos' : 'Grupo'}
+                        {isEditingGroups ? 'Fechar grupos' : 'Agrupada / Grupo'}
                       </button>
                       <button
                         type="button"
@@ -4605,11 +4683,14 @@ export function AdminDashboard({
                     <div className="rounded-xl border border-slate-300 bg-slate-50 p-3.5 space-y-2">
                       <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
                         <Tag className="h-3.5 w-3.5 text-indigo-600" />
-                        Escolha o(s) grupo(s) de {t.name} (exibido automaticamente nas grades):
+                        Agrupada e Grupo(s) de {t.name} (exibido automaticamente nas grades):
                       </div>
                       <TeacherGroupPicker
                         selectedGroups={tGroups}
                         availableSiglas={activeGroupSiglas}
+                        availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+                        availableGrupos={agrupadaGrupoOptions.grupos}
+                        focusTag={editingGroupTag}
                         onChangeGroups={(next) => handleChangeTeacherGroups(t, next)}
                         onCreateSigla={handleCreateGroupSigla}
                         onRenameCatalogSigla={handleRenameGroupSigla}
@@ -5164,11 +5245,21 @@ export function AdminDashboard({
                     selectedCellData.slot.id
                   );
                   const isCellNoRoom = effectiveSlotLocs.length === 0;
-                  const tGroups = t.groups ?? [];
-                  const explicitSlotGroup =
-                    t.slotGroups?.[
-                      `${selectedCellData.segment}|${selectedCellData.day}|${selectedCellData.slot.id}`
-                    ]?.trim() ?? '';
+                  const tGroups = (t.groups ?? []).filter(
+                    (g) => g.trim() && !isNoGroupTag(g)
+                  );
+                  const explicitSlotGroup = getExplicitSlotGroup(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
+                  const explicitNoGroup = isSlotExplicitlyWithoutGroup(
+                    t,
+                    selectedCellData.segment,
+                    selectedCellData.day,
+                    selectedCellData.slot.id
+                  );
                   const slotGroup = getSlotGroup(
                     t,
                     selectedCellData.segment,
@@ -5508,8 +5599,14 @@ export function AdminDashboard({
                             )}
                           </div>
                           <GroupSiglaPicker
-                            selectedSigla={explicitSlotGroup}
+                            selectedSigla={slotGroup}
                             availableSiglas={activeGroupSiglas}
+                            availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+                            availableGrupos={agrupadaGrupoOptions.grupos}
+                            isExplicitOverride={Boolean(explicitSlotGroup)}
+                            isExplicitNoGroup={explicitNoGroup}
+                            hasTeacherDefaultGroup={tGroups.length > 0}
+                            teacherDefaultLabel={tGroups.join(', ')}
                             onSelectSigla={(sigla) =>
                               handleSetCellTeacherGroupSigla(t, sigla)
                             }

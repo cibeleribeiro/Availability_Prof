@@ -14,9 +14,11 @@ import {
 import {
   DEFAULT_GROUP_SIGLAS,
   DEFAULT_LOCATION_TAGS,
+  NO_GROUP_SLOT_VALUE,
   NO_ROOM_SLOT_VALUE,
   type DayKey,
   type SegmentKey,
+  type SlotGroupMap,
   type TeacherRecord,
   cloneAvailability,
   createEmptyAvailability,
@@ -24,6 +26,7 @@ import {
   getOriginalAvailability,
   getOriginalSegments,
   isAvailabilityEqual,
+  isNoGroupTag,
   isNoRoomLocation,
   isSegmentsEqual,
   makeSlotGroupKey,
@@ -124,7 +127,7 @@ function normalizeLocations(list?: string[]): string[] {
   const result: string[] = [];
   for (const raw of list) {
     const clean = String(raw ?? '').trim().replace(/\s+/g, ' ');
-    if (!clean || isNoRoomLocation(clean)) continue;
+    if (!clean || isNoRoomLocation(clean) || isNoGroupTag(clean)) continue;
     const key = clean.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
@@ -692,8 +695,15 @@ export async function setTeacherSlotGroup(
   const clean = sigla.trim().replace(/\s+/g, ' ');
   const key = makeSlotGroupKey(segment, day, slotId);
   const nextGroups = normalizeSlotGroups(teacher.slotGroups);
+  const hasDefaultGroups = normalizeLocations(teacher.groups).length > 0;
 
-  if (clean) {
+  if (clean === NO_GROUP_SLOT_VALUE || (clean && isNoGroupTag(clean))) {
+    if (hasDefaultGroups) {
+      nextGroups[key] = NO_GROUP_SLOT_VALUE;
+    } else {
+      delete nextGroups[key];
+    }
+  } else if (clean) {
     nextGroups[key] = clean;
     // Garante que a sigla também fique disponível no catálogo da página
     await addGroupSigla(clean);
@@ -775,17 +785,26 @@ export async function updateTeacherLocations(
 
 export async function updateTeacherGroups(
   teacher: TeacherRecord,
-  groups: string[]
+  groups: string[],
+  slotGroupsOverride?: SlotGroupMap
 ): Promise<TeacherRecord> {
   const normalized = normalizeLocations(groups);
   for (const g of normalized) {
     await addGroupSigla(g);
   }
+  const nextSlotGroups = normalizeSlotGroups(slotGroupsOverride ?? teacher.slotGroups);
+  if (normalized.length === 0) {
+    for (const [k, v] of Object.entries(nextSlotGroups)) {
+      if (isNoGroupTag(v)) {
+        delete nextSlotGroups[k];
+      }
+    }
+  }
   return saveTeacher(
     {
       ...teacher,
       groups: normalized,
-      slotGroups: normalizeSlotGroups(teacher.slotGroups),
+      slotGroups: nextSlotGroups,
       slotLocations: normalizeSlotGroups(teacher.slotLocations),
       originalSegments: getOriginalSegments(teacher),
       originalAvailability: getOriginalAvailability(teacher),
@@ -1377,7 +1396,7 @@ export async function setEnabledGroupSiglas(siglas: string[]): Promise<string[]>
 
 export async function addGroupSigla(sigla: string): Promise<string[]> {
   const clean = sigla.trim().replace(/\s+/g, ' ');
-  if (!clean) return readLocalGroupSiglas();
+  if (!clean || isNoGroupTag(clean)) return readLocalGroupSiglas();
 
   const db = getDb();
   let current = readLocalGroupSiglas();

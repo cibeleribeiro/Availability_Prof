@@ -1,9 +1,55 @@
-import { useState } from 'react';
-import { Check, Edit3, Plus, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Edit3, Plus, Replace, RotateCcw, X } from 'lucide-react';
+import {
+  NO_GROUP_SLOT_VALUE,
+  isNoGroupTag,
+  parseGroupTagParts,
+} from '../data/schedules';
+
+function resolveAgrupadaGrupoTag(
+  agrupada: string,
+  grupo: string,
+  referenceSiglas: string[]
+): string {
+  const ag = agrupada.trim().replace(/\s+/g, ' ');
+  const gr = grupo.trim().replace(/\s+/g, ' ');
+  if (ag && gr) {
+    const agLow = ag.toLowerCase();
+    const grLow = gr.toLowerCase();
+    const existing = referenceSiglas.find((tag) => {
+      const p = parseGroupTagParts(tag);
+      return p.agrupada.toLowerCase() === agLow && p.grupo.toLowerCase() === grLow;
+    });
+    if (existing) return existing;
+    return `${ag} - ${gr}`;
+  }
+  if (ag) return ag;
+  if (gr) return gr;
+  return '';
+}
+
+function uniqueSortedNormalized(items: string[], extra?: string): string[] {
+  const map = new Map<string, string>();
+  for (const item of [...items, ...(extra ? [extra] : [])]) {
+    const clean = item.trim().replace(/\s+/g, ' ');
+    if (!clean || isNoGroupTag(clean)) continue;
+    const key = clean.toLowerCase();
+    if (!map.has(key)) map.set(key, clean);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+  );
+}
 
 interface GroupSiglaPickerProps {
   selectedSigla: string;
   availableSiglas: string[];
+  availableAgrupadas?: string[];
+  availableGrupos?: string[];
+  isExplicitOverride?: boolean;
+  isExplicitNoGroup?: boolean;
+  hasTeacherDefaultGroup?: boolean;
+  teacherDefaultLabel?: string;
   onSelectSigla: (sigla: string) => Promise<void> | void;
   onRenameCatalogSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
   onDeleteCatalogSigla?: (sigla: string) => Promise<void> | void;
@@ -13,35 +59,177 @@ interface GroupSiglaPickerProps {
 export function GroupSiglaPicker({
   selectedSigla,
   availableSiglas,
+  availableAgrupadas = [],
+  availableGrupos = [],
+  isExplicitOverride = false,
+  isExplicitNoGroup = false,
+  hasTeacherDefaultGroup = false,
+  teacherDefaultLabel = '',
   onSelectSigla,
   onRenameCatalogSigla,
   onDeleteCatalogSigla,
   compact = false,
 }: GroupSiglaPickerProps) {
-  const [customSigla, setCustomSigla] = useState('');
+  const parsedCurrent = useMemo(
+    () => parseGroupTagParts(selectedSigla),
+    [selectedSigla]
+  );
+  const [agInput, setAgInput] = useState(parsedCurrent.agrupada);
+  const [grInput, setGrInput] = useState(parsedCurrent.grupo);
   const [editingSigla, setEditingSigla] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
 
+  useEffect(() => {
+    setAgInput(parsedCurrent.agrupada);
+    setGrInput(parsedCurrent.grupo);
+  }, [parsedCurrent.agrupada, parsedCurrent.grupo]);
+
   const selectedLower = selectedSigla.trim().toLowerCase();
 
-  async function handleCustomSubmit(e: React.FormEvent) {
+  const agOptions = useMemo(
+    () =>
+      uniqueSortedNormalized(
+        [
+          ...availableAgrupadas,
+          ...availableSiglas.map((s) => parseGroupTagParts(s).agrupada),
+        ],
+        agInput
+      ),
+    [availableAgrupadas, availableSiglas, agInput]
+  );
+
+  const grOptions = useMemo(
+    () =>
+      uniqueSortedNormalized(
+        [
+          ...availableGrupos,
+          ...availableSiglas.map((s) => parseGroupTagParts(s).grupo),
+        ],
+        grInput
+      ),
+    [availableGrupos, availableSiglas, grInput]
+  );
+
+  const quickSiglas = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of [...availableSiglas, selectedSigla]) {
+      const clean = s.trim().replace(/\s+/g, ' ');
+      if (!clean || isNoGroupTag(clean)) continue;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    }
+    return Array.from(map.values());
+  }, [availableSiglas, selectedSigla]);
+
+  const combinedInput = resolveAgrupadaGrupoTag(agInput, grInput, [
+    ...availableSiglas,
+    selectedSigla,
+  ]);
+
+  async function handleAgrupadaGrupoSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const clean = customSigla.trim().replace(/\s+/g, ' ');
-    if (!clean) return;
-    await onSelectSigla(clean);
-    setCustomSigla('');
+    if (!combinedInput) {
+      if (selectedSigla || hasTeacherDefaultGroup) {
+        await onSelectSigla(hasTeacherDefaultGroup ? NO_GROUP_SLOT_VALUE : '');
+      }
+      return;
+    }
+    await onSelectSigla(combinedInput);
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5">
-        {availableSiglas.length === 0 && (
+    <div className="space-y-2.5">
+      {/* Editor direto de Agrupada + Grupo */}
+      <form
+        onSubmit={handleAgrupadaGrupoSubmit}
+        className="rounded-lg border border-indigo-200/80 bg-white p-2.5 space-y-2"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+              Agrupada / Turma
+            </label>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Selecionar agrupada desta aula"
+                value={
+                  agOptions.find((o) => o.toLowerCase() === agInput.trim().toLowerCase()) ??
+                  ''
+                }
+                onChange={(e) => setAgInput(e.target.value)}
+                className="w-1/2 rounded-md border border-slate-300 bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">Sem agrupada</option>
+                {agOptions.map((ag) => (
+                  <option key={ag} value={ag}>
+                    {ag}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={agInput}
+                onChange={(e) => setAgInput(e.target.value)}
+                placeholder="Ou digite (ex.: Agr.VI)"
+                className="w-1/2 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+              Grupo
+            </label>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Selecionar grupo desta aula"
+                value={
+                  grOptions.find((o) => o.toLowerCase() === grInput.trim().toLowerCase()) ??
+                  ''
+                }
+                onChange={(e) => setGrInput(e.target.value)}
+                className="w-1/2 rounded-md border border-slate-300 bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">Sem grupo</option>
+                {grOptions.map((gr) => (
+                  <option key={gr} value={gr}>
+                    {gr}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={grInput}
+                onChange={(e) => setGrInput(e.target.value)}
+                placeholder="Ou digite (ex.: G1)"
+                className="w-1/2 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <span className="text-[11px] text-slate-500">
-            Nenhuma sigla ativa em &ldquo;Siglas de Grupos&rdquo;. Digite uma abaixo:
+            Resultado:{' '}
+            <strong className="text-slate-900">
+              {combinedInput || 'Sem agrupada / sem grupo'}
+            </strong>
           </span>
-        )}
-        {availableSiglas.map((sigla) => {
+          <button
+            type="submit"
+            disabled={!combinedInput && !selectedSigla && isExplicitNoGroup}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer shrink-0"
+          >
+            <Check className="h-3.5 w-3.5" />
+            Aplicar nesta aula
+          </button>
+        </div>
+      </form>
+
+      {/* Pílulas rápidas e ações de remoção/padrão */}
+      <div className="flex flex-wrap gap-1.5">
+        {quickSiglas.map((sigla) => {
           const active = sigla.trim().toLowerCase() === selectedLower;
           if (editingSigla === sigla && onRenameCatalogSigla) {
             return (
@@ -99,7 +287,11 @@ export function GroupSiglaPicker({
             >
               <button
                 type="button"
-                onClick={() => onSelectSigla(active ? '' : sigla)}
+                onClick={() =>
+                  onSelectSigla(
+                    active ? (hasTeacherDefaultGroup ? NO_GROUP_SLOT_VALUE : '') : sigla
+                  )
+                }
                 className={`inline-flex items-center gap-1 py-0.5 cursor-pointer ${
                   onDeleteCatalogSigla || onRenameCatalogSigla ? 'pl-2 pr-1' : 'px-2'
                 }`}
@@ -110,7 +302,7 @@ export function GroupSiglaPicker({
               {onRenameCatalogSigla && (
                 <button
                   type="button"
-                  title={`Editar tag "${sigla}"`}
+                  title={`Editar tag "${sigla}" em todo o sistema`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setEditingSigla(sigla);
@@ -146,38 +338,36 @@ export function GroupSiglaPicker({
           );
         })}
 
-        {selectedSigla && (
+        {hasTeacherDefaultGroup && (isExplicitOverride || isExplicitNoGroup) && (
           <button
             type="button"
             onClick={() => onSelectSigla('')}
+            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 transition cursor-pointer"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Usar padrão ({teacherDefaultLabel})
+          </button>
+        )}
+
+        {(selectedSigla || (hasTeacherDefaultGroup && !isExplicitNoGroup)) && (
+          <button
+            type="button"
+            onClick={() =>
+              onSelectSigla(hasTeacherDefaultGroup ? NO_GROUP_SLOT_VALUE : '')
+            }
             className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
           >
             <X className="h-3 w-3" />
-            Remover sigla
+            Remover desta aula
           </button>
         )}
       </div>
 
-      <form
-        onSubmit={handleCustomSubmit}
-        className={`flex items-center gap-1.5 ${compact ? 'max-w-xs' : 'max-w-sm'}`}
-      >
-        <input
-          type="text"
-          value={customSigla}
-          onChange={(e) => setCustomSigla(e.target.value)}
-          placeholder="Digitar / inserir nova sigla (ex.: G3, 5ºB)..."
-          className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
-        />
-        <button
-          type="submit"
-          disabled={!customSigla.trim()}
-          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Aplicar
-        </button>
-      </form>
+      {!compact && quickSiglas.length === 0 && (
+        <span className="block text-[11px] text-slate-500">
+          Use os campos acima para definir Agrupada e Grupo desta aula.
+        </span>
+      )}
     </div>
   );
 }
@@ -185,6 +375,9 @@ export function GroupSiglaPicker({
 interface TeacherGroupPickerProps {
   selectedGroups: string[];
   availableSiglas: string[];
+  availableAgrupadas?: string[];
+  availableGrupos?: string[];
+  focusTag?: string | null;
   onChangeGroups: (nextGroups: string[]) => Promise<void> | void;
   onCreateSigla?: (sigla: string) => Promise<void> | void;
   onRenameCatalogSigla?: (oldSigla: string, newSigla: string) => Promise<void> | void;
@@ -195,27 +388,68 @@ interface TeacherGroupPickerProps {
 export function TeacherGroupPicker({
   selectedGroups,
   availableSiglas,
+  availableAgrupadas = [],
+  availableGrupos = [],
+  focusTag = null,
   onChangeGroups,
   onCreateSigla,
   onRenameCatalogSigla,
   onDeleteCatalogSigla,
   compact = false,
 }: TeacherGroupPickerProps) {
-  const [customGroup, setCustomGroup] = useState('');
+  const initialTag = focusTag?.trim() || selectedGroups[0] || '';
+  const initialParsed = useMemo(() => parseGroupTagParts(initialTag), [initialTag]);
+  const [agInput, setAgInput] = useState(initialParsed.agrupada);
+  const [grInput, setGrInput] = useState(initialParsed.grupo);
   const [editingSigla, setEditingSigla] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const [renamingBusy, setRenamingBusy] = useState(false);
 
+  useEffect(() => {
+    setAgInput(initialParsed.agrupada);
+    setGrInput(initialParsed.grupo);
+  }, [initialParsed.agrupada, initialParsed.grupo]);
+
   const selectedLower = new Set(selectedGroups.map((g) => g.trim().toLowerCase()));
 
-  const allOptions = Array.from(
-    new Map(
-      [...availableSiglas, ...selectedGroups]
-        .map((s) => s.trim().replace(/\s+/g, ' '))
-        .filter(Boolean)
-        .map((s) => [s.toLowerCase(), s])
-    ).values()
+  const allOptions = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          [...availableSiglas, ...selectedGroups]
+            .map((s) => s.trim().replace(/\s+/g, ' '))
+            .filter((s) => Boolean(s) && !isNoGroupTag(s))
+            .map((s) => [s.toLowerCase(), s])
+        ).values()
+      ),
+    [availableSiglas, selectedGroups]
   );
+
+  const agOptions = useMemo(
+    () =>
+      uniqueSortedNormalized(
+        [
+          ...availableAgrupadas,
+          ...allOptions.map((s) => parseGroupTagParts(s).agrupada),
+        ],
+        agInput
+      ),
+    [availableAgrupadas, allOptions, agInput]
+  );
+
+  const grOptions = useMemo(
+    () =>
+      uniqueSortedNormalized(
+        [
+          ...availableGrupos,
+          ...allOptions.map((s) => parseGroupTagParts(s).grupo),
+        ],
+        grInput
+      ),
+    [availableGrupos, allOptions, grInput]
+  );
+
+  const combinedInput = resolveAgrupadaGrupoTag(agInput, grInput, allOptions);
 
   async function toggleGroup(sigla: string) {
     const key = sigla.trim().toLowerCase();
@@ -226,27 +460,157 @@ export function TeacherGroupPicker({
     await onChangeGroups(next);
   }
 
-  async function handleCustomSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const clean = customGroup.trim().replace(/\s+/g, ' ');
-    if (!clean) return;
+  async function applyToTeacher(mode: 'replace' | 'add') {
+    if (!combinedInput) return;
     if (onCreateSigla) {
-      await onCreateSigla(clean);
+      await onCreateSigla(combinedInput);
     }
-    if (!selectedLower.has(clean.toLowerCase())) {
-      await onChangeGroups([...selectedGroups, clean]);
+    if (mode === 'replace') {
+      if (focusTag && selectedGroups.length > 1) {
+        const targetLow = focusTag.trim().toLowerCase();
+        const next = selectedGroups.map((g) =>
+          g.trim().toLowerCase() === targetLow ? combinedInput : g
+        );
+        const deduped = Array.from(
+          new Map(next.map((s) => [s.toLowerCase(), s])).values()
+        );
+        await onChangeGroups(deduped);
+      } else {
+        await onChangeGroups([combinedInput]);
+      }
+      return;
     }
-    setCustomGroup('');
+    if (!selectedLower.has(combinedInput.toLowerCase())) {
+      await onChangeGroups([...selectedGroups, combinedInput]);
+    }
   }
 
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5">
-        {allOptions.length === 0 && (
+    <div className="space-y-2.5">
+      {/* Editor direto de Agrupada + Grupo do professor */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void applyToTeacher(selectedGroups.length > 0 ? 'replace' : 'add');
+        }}
+        className={`rounded-lg border border-slate-200 bg-white p-2.5 space-y-2 ${
+          compact ? '' : 'max-w-2xl'
+        }`}
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+              Agrupada / Turma
+            </label>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Selecionar agrupada do professor"
+                value={
+                  agOptions.find((o) => o.toLowerCase() === agInput.trim().toLowerCase()) ??
+                  ''
+                }
+                onChange={(e) => setAgInput(e.target.value)}
+                className="w-1/2 rounded-md border border-slate-300 bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">Sem agrupada</option>
+                {agOptions.map((ag) => (
+                  <option key={ag} value={ag}>
+                    {ag}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={agInput}
+                onChange={(e) => setAgInput(e.target.value)}
+                placeholder="Ou digite (ex.: Agr.VI)"
+                className="w-1/2 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-600">
+              Grupo
+            </label>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Selecionar grupo do professor"
+                value={
+                  grOptions.find((o) => o.toLowerCase() === grInput.trim().toLowerCase()) ??
+                  ''
+                }
+                onChange={(e) => setGrInput(e.target.value)}
+                className="w-1/2 rounded-md border border-slate-300 bg-slate-50 px-1.5 py-1 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="">Sem grupo</option>
+                {grOptions.map((gr) => (
+                  <option key={gr} value={gr}>
+                    {gr}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={grInput}
+                onChange={(e) => setGrInput(e.target.value)}
+                placeholder="Ou digite (ex.: G1)"
+                className="w-1/2 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           <span className="text-[11px] text-slate-500">
-            Nenhuma sigla ativa em &ldquo;Siglas de Grupos&rdquo;. Digite uma abaixo:
+            Resultado:{' '}
+            <strong className="text-slate-900">
+              {combinedInput || 'Escolha ou digite acima'}
+            </strong>
           </span>
-        )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedGroups.length > 0 ? (
+              <>
+                <button
+                  type="submit"
+                  disabled={!combinedInput}
+                  title={
+                    focusTag
+                      ? `Substituir "${focusTag}" por "${combinedInput}"`
+                      : 'Substituir grupo atual do professor'
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer shrink-0"
+                >
+                  <Replace className="h-3.5 w-3.5" />
+                  {focusTag && selectedGroups.length > 1
+                    ? `Alterar "${focusTag}"`
+                    : 'Substituir grupo'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!combinedInput || selectedLower.has(combinedInput.toLowerCase())}
+                  onClick={() => void applyToTeacher('add')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition cursor-pointer shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Adicionar outro
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                disabled={!combinedInput}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Aplicar no professor
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
+
+      <div className="flex flex-wrap gap-1.5">
         {allOptions.map((sigla) => {
           const active = selectedLower.has(sigla.toLowerCase());
           if (editingSigla === sigla && onRenameCatalogSigla) {
@@ -316,7 +680,7 @@ export function TeacherGroupPicker({
               {onRenameCatalogSigla && (
                 <button
                   type="button"
-                  title={`Editar tag "${sigla}"`}
+                  title={`Editar tag "${sigla}" em todo o sistema`}
                   onClick={(e) => {
                     e.stopPropagation();
                     setEditingSigla(sigla);
@@ -363,27 +727,6 @@ export function TeacherGroupPicker({
           </button>
         )}
       </div>
-
-      <form
-        onSubmit={handleCustomSubmit}
-        className={`flex items-center gap-1.5 ${compact ? 'max-w-xs' : 'max-w-sm'}`}
-      >
-        <input
-          type="text"
-          value={customGroup}
-          onChange={(e) => setCustomGroup(e.target.value)}
-          placeholder="Adicionar novo grupo (ex.: G3, 5ºB)..."
-          className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
-        />
-        <button
-          type="submit"
-          disabled={!customGroup.trim()}
-          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 transition cursor-pointer shrink-0"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Adicionar
-        </button>
-      </form>
     </div>
   );
 }

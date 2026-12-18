@@ -88,6 +88,50 @@ export function makeSlotGroupKey(
   return `${segment}|${day}|${slotId}`;
 }
 
+export const NO_GROUP_SLOT_VALUE = '__none__';
+
+export function isNoGroupTag(tag?: string | null): boolean {
+  const norm = String(tag ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return (
+    !norm ||
+    norm === '__none__' ||
+    norm === '__unassigned__' ||
+    norm === 'sem grupo' ||
+    norm === 'sem turma' ||
+    norm === 'sem turma/grupo' ||
+    norm === 'sem turma / sem grupo'
+  );
+}
+
+export function isSlotExplicitlyWithoutGroup(
+  teacher: Pick<TeacherRecord, 'slotGroups'>,
+  segment: SegmentKey,
+  day: DayKey,
+  slotId: string
+): boolean {
+  const raw = teacher.slotGroups?.[makeSlotGroupKey(segment, day, slotId)];
+  return raw !== undefined && isNoGroupTag(raw);
+}
+
+export function getExplicitSlotGroup(
+  teacher: Pick<TeacherRecord, 'slotGroups'>,
+  segment: SegmentKey,
+  day: DayKey,
+  slotId: string
+): string {
+  const clean =
+    teacher.slotGroups?.[makeSlotGroupKey(segment, day, slotId)]
+      ?.trim()
+      .replace(/\s+/g, ' ') ?? '';
+  if (!clean || isNoGroupTag(clean)) return '';
+  return clean;
+}
+
 export function getSlotGroup(
   teacher: Pick<TeacherRecord, 'slotGroups' | 'groups'>,
   segment: SegmentKey,
@@ -96,10 +140,12 @@ export function getSlotGroup(
 ): string {
   const slotOverride =
     teacher.slotGroups?.[makeSlotGroupKey(segment, day, slotId)]?.trim() ?? '';
-  if (slotOverride) return slotOverride;
+  if (slotOverride) {
+    return isNoGroupTag(slotOverride) ? '' : slotOverride;
+  }
   const teacherGroups = (teacher.groups ?? [])
     .map((g) => g.trim())
-    .filter(Boolean);
+    .filter((g) => Boolean(g) && !isNoGroupTag(g));
   return teacherGroups.join(', ');
 }
 
@@ -114,7 +160,7 @@ export function splitGroupTags(raw: string): string[] {
   return String(raw ?? '')
     .split(',')
     .map((part) => part.trim().replace(/\s+/g, ' '))
-    .filter(Boolean);
+    .filter((part) => Boolean(part) && !isNoGroupTag(part));
 }
 
 export function parseGroupTagParts(rawTag: string): ParsedGroupTag {
@@ -1095,14 +1141,12 @@ export function findAgrupadaGrupoTimeConflict(
   let candidateRaw = options?.overrideRawGroup;
   if (candidateRaw === undefined) {
     if (options?.fromSegment && options?.fromDay && options?.fromSlotId) {
-      const fromKey = makeSlotGroupKey(
+      candidateRaw = getSlotGroup(
+        teacher,
         options.fromSegment,
         options.fromDay,
         options.fromSlotId
       );
-      candidateRaw =
-        teacher.slotGroups?.[fromKey]?.trim() ||
-        getSlotGroup(teacher, targetSegment, targetDay, targetSlotId);
     } else {
       candidateRaw = getSlotGroup(teacher, targetSegment, targetDay, targetSlotId);
     }
