@@ -86,6 +86,7 @@ import {
   makeSlotGroupKey,
   parseGroupTagParts,
   slotMatchesAgrupadaGrupoFilter,
+  splitGroupTags,
   teacherMatchesAgrupadaGrupoFilter,
   teacherSlotMatchesLocation,
 } from '../data/schedules';
@@ -324,20 +325,25 @@ export function AdminDashboard({
     const seen = new Set<string>();
     const combined: string[] = [];
     const add = (raw: string) => {
-      const clean = raw.trim().replace(/\s+/g, ' ');
-      if (!clean || isNoGroupTag(clean)) return;
-      const key = clean.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        combined.push(clean);
+      for (const part of splitGroupTags(raw)) {
+        const clean = part.trim().replace(/\s+/g, ' ');
+        if (!clean || isNoGroupTag(clean)) continue;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          combined.push(clean);
+        }
       }
     };
     catalogGroupSiglas.forEach(add);
     teachers.forEach((t) => {
       (t.groups ?? []).forEach(add);
       Object.values(t.slotGroups ?? {}).forEach(add);
+      Object.values(t.originalSlotGroups ?? {}).forEach(add);
     });
-    return combined;
+    return combined.sort((a, b) =>
+      a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' })
+    );
   }, [catalogGroupSiglas, teachers]);
 
   const activeGroupSiglas = useMemo(() => {
@@ -4170,7 +4176,7 @@ export function AdminDashboard({
           onRenameGrupo={handleRenameGrupo}
           onDeleteGrupo={handleDeleteGrupo}
           allAvailableLocationTags={allAvailableLocationTags}
-          activeGroupSiglas={activeGroupSiglas}
+          activeGroupSiglas={allAvailableGroupSiglas}
           cellLabelMode={cellLabelMode}
           cellColorMode={cellColorMode}
           onChangeTeacherLocations={handleChangeTeacherLocations}
@@ -4687,7 +4693,7 @@ export function AdminDashboard({
                       </div>
                       <TeacherGroupPicker
                         selectedGroups={tGroups}
-                        availableSiglas={activeGroupSiglas}
+                        availableSiglas={allAvailableGroupSiglas}
                         availableAgrupadas={agrupadaGrupoOptions.agrupadas}
                         availableGrupos={agrupadaGrupoOptions.grupos}
                         focusTag={editingGroupTag}
@@ -5600,7 +5606,7 @@ export function AdminDashboard({
                           </div>
                           <GroupSiglaPicker
                             selectedSigla={slotGroup}
-                            availableSiglas={activeGroupSiglas}
+                            availableSiglas={allAvailableGroupSiglas}
                             availableAgrupadas={agrupadaGrupoOptions.agrupadas}
                             availableGrupos={agrupadaGrupoOptions.grupos}
                             isExplicitOverride={Boolean(explicitSlotGroup)}
@@ -5922,7 +5928,7 @@ export function AdminDashboard({
           teacher={manageTeacher}
           allTeachers={teachers}
           availableLocationTags={allAvailableLocationTags}
-          availableGroupSiglas={activeGroupSiglas}
+          availableGroupSiglas={allAvailableGroupSiglas}
           onCreateLocationTag={handleCreateLocationTag}
           onRenameLocationTag={handleRenameLocationTag}
           onDeleteLocationTag={handleRemoveLocationTag}

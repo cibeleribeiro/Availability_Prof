@@ -228,7 +228,7 @@ export function GroupSiglaPicker({
       </form>
 
       {/* Pílulas rápidas e ações de remoção/padrão */}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
         {quickSiglas.map((sigla) => {
           const active = sigla.trim().toLowerCase() === selectedLower;
           if (editingSigla === sigla && onRenameCatalogSigla) {
@@ -610,7 +610,7 @@ export function TeacherGroupPicker({
         </div>
       </form>
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
         {allOptions.map((sigla) => {
           const active = selectedLower.has(sigla.toLowerCase());
           if (editingSigla === sigla && onRenameCatalogSigla) {
