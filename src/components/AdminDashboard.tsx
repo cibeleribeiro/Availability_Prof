@@ -95,6 +95,7 @@ import {
   addCustomLocationTag,
   addGroupSigla,
   addTeacherSlot,
+  clearAllTeacherGroups,
   deleteTeacher,
   getAdminPassword,
   getUnsyncedLocalSummary,
@@ -907,6 +908,87 @@ export function AdminDashboard({
 
   async function handleClearEnabledSiglas() {
     await setEnabledGroupSiglas([]);
+  }
+
+  async function handleClearAllTeacherGroupsGlobal() {
+    const affectedCount = teachers.filter(
+      (t) =>
+        (t.groups ?? []).some((g) => g.trim() && !isNoGroupTag(g)) ||
+        Object.values(t.slotGroups ?? {}).some((v) => v.trim() && !isNoGroupTag(v))
+    ).length;
+
+    if (affectedCount === 0) {
+      showToast('Nenhum professor possui agrupada ou grupo vinculado no momento.');
+      return;
+    }
+
+    if (
+      !window.confirm(
+        `Deseja retirar TODOS os grupos e agrupadas de ${affectedCount} ${affectedCount === 1 ? 'professor' : 'professores'} em todo o sistema?\n\nOs horários disponíveis e as salas serão mantidos; apenas os vínculos de agrupadas e grupos serão removidos.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const updatedCount = await clearAllTeacherGroups(teachers);
+      setSelectedAgrupadas([]);
+      setSelectedGrupos([]);
+      setCellSiglaTeacherId(null);
+      setEditingGroupTag(null);
+      showToast(
+        `Todos os grupos e agrupadas foram retirados de ${updatedCount} ${updatedCount === 1 ? 'professor' : 'professores'}.`
+      );
+    } catch (err) {
+      console.error('Erro ao retirar todos os grupos e agrupadas:', err);
+      showToast('Erro ao retirar grupos e agrupadas na Nuvem. Tente novamente.');
+    }
+  }
+
+  async function handleClearCellAllGroups() {
+    if (!selectedCellData) return;
+    const targets = selectedCellData.availableTeachers.filter((t) =>
+      Boolean(
+        getSlotGroup(
+          t,
+          selectedCellData.segment,
+          selectedCellData.day,
+          selectedCellData.slot.id
+        ).trim()
+      )
+    );
+    if (targets.length === 0) {
+      showToast('Nenhum professor desta célula possui grupo ou agrupada atribuído.');
+      return;
+    }
+
+    try {
+      let count = 0;
+      for (const t of targets) {
+        const hasDefault = (t.groups ?? []).some((g) => g.trim() && !isNoGroupTag(g));
+        const before = cloneTeacherSnapshot(t);
+        const updated = await setTeacherSlotGroup(
+          t,
+          selectedCellData.segment,
+          selectedCellData.day,
+          selectedCellData.slot.id,
+          hasDefault ? NO_GROUP_SLOT_VALUE : ''
+        );
+        recordAdminChange(
+          `Retirar grupo/agrupada de ${t.name} (${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label})`,
+          before,
+          updated
+        );
+        count += 1;
+      }
+      setCellSiglaTeacherId(null);
+      showToast(
+        `Grupos e agrupadas retirados de ${count} ${count === 1 ? 'professor' : 'professores'} em ${getDayShort(selectedCellData.day)} ${selectedCellData.slot.label}.`
+      );
+    } catch (err) {
+      console.error('Erro ao retirar grupos e agrupadas da célula:', err);
+      showToast('Erro ao retirar grupos e agrupadas desta célula na Nuvem. Tente novamente.');
+    }
   }
 
   async function handleSetCellTeacherGroupSigla(
@@ -3349,7 +3431,7 @@ export function AdminDashboard({
             agrupadaGrupoOptions.grupos.length > 0 ||
             selectedAgrupadas.length > 0 ||
             selectedGrupos.length > 0) && (
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-xs no-print">
+            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-xs no-print flex flex-wrap items-center justify-between gap-2">
               <AgrupadaGrupoFilterBar
                 availableAgrupadas={agrupadaGrupoOptions.agrupadas}
                 availableGrupos={agrupadaGrupoOptions.grupos}
@@ -3362,6 +3444,23 @@ export function AdminDashboard({
                 onRenameGrupo={handleRenameGrupo}
                 onDeleteGrupo={handleDeleteGrupo}
               />
+              {teachers.some(
+                (t) =>
+                  (t.groups ?? []).some((g) => g.trim() && !isNoGroupTag(g)) ||
+                  Object.values(t.slotGroups ?? {}).some(
+                    (v) => v.trim() && !isNoGroupTag(v)
+                  )
+              ) && (
+                <button
+                  type="button"
+                  onClick={handleClearAllTeacherGroupsGlobal}
+                  title="Retira todas as agrupadas e grupos de todos os professores e aulas (mantendo horários e salas)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Retirar todos os grupos e agrupadas</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -5144,7 +5243,27 @@ export function AdminDashboard({
                   </p>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+                {selectedCellData.availableTeachers.some((t) =>
+                  Boolean(
+                    getSlotGroup(
+                      t,
+                      selectedCellData.segment,
+                      selectedCellData.day,
+                      selectedCellData.slot.id
+                    ).trim()
+                  )
+                ) && (
+                  <button
+                    type="button"
+                    onClick={handleClearCellAllGroups}
+                    title="Retirar todas as agrupadas e grupos de todos os professores exibidos nesta célula"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Retirar grupos/agrupadas desta célula</span>
+                  </button>
+                )}
                 {selectedCellData.isFocusedSingleTeacher &&
                   selectedCellData.cellTeachers.length >
                     selectedCellData.availableTeachers.length && (

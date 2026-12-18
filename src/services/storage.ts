@@ -1821,6 +1821,39 @@ export async function removeGrupo(
   }, teachersToClean);
 }
 
+export async function clearAllTeacherGroups(
+  teachersToClean?: TeacherRecord[]
+): Promise<number> {
+  const candidates =
+    teachersToClean && teachersToClean.length > 0
+      ? teachersToClean
+      : readLocalTeachers();
+
+  const affected = candidates.filter(
+    (t) =>
+      normalizeLocations(t.groups ?? []).length > 0 ||
+      Object.keys(normalizeSlotGroups(t.slotGroups)).length > 0
+  );
+
+  for (const t of affected) {
+    await saveTeacher(
+      {
+        ...t,
+        groups: [],
+        slotGroups: {},
+        slotLocations: normalizeSlotGroups(t.slotLocations),
+        originalSegments: getOriginalSegments(t),
+        originalAvailability: getOriginalAvailability(t),
+        originalSlotGroups: t.originalSlotGroups ?? {},
+        originalSlotLocations: normalizeSlotGroups(t.originalSlotLocations),
+      },
+      { source: 'admin' }
+    );
+  }
+
+  return affected.length;
+}
+
 export interface CloudAdminPreferences {
   activeTab?: 'consolidated' | 'byTeacher' | 'byLocation' | 'teachers' | 'exports';
   selectedViewTeacherId?: string;
