@@ -704,9 +704,13 @@ export async function setTeacherSlotGroup(
       delete nextGroups[key];
     }
   } else if (clean) {
-    nextGroups[key] = clean;
-    // Garante que a sigla também fique disponível no catálogo da página
-    await addGroupSigla(clean);
+    const parts = splitGroupTags(clean);
+    const dedupedParts = normalizeLocations(parts);
+    nextGroups[key] = dedupedParts.join(', ');
+    // Garante que cada sigla individual fique disponível no catálogo da página
+    for (const part of dedupedParts) {
+      await addGroupSigla(part);
+    }
   } else {
     delete nextGroups[key];
   }

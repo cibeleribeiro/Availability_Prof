@@ -149,6 +149,21 @@ export function getSlotGroup(
   return teacherGroups.join(', ');
 }
 
+export function isPhysicalEducationTeacher(
+  teacher?: Pick<TeacherRecord, 'subjects'> | null
+): boolean {
+  const norm = String(teacher?.subjects ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  return (
+    norm.includes('educacao fisica') ||
+    norm.includes('ed. fisica') ||
+    norm.includes('ed fisica')
+  );
+}
+
 export interface ParsedGroupTag {
   raw: string;
   agrupada: string;

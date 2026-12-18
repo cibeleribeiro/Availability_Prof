@@ -45,11 +45,13 @@ import {
   isAvailabilityEqual,
   isNoGroupTag,
   isNoRoomLocation,
+  isPhysicalEducationTeacher,
   isSegmentsEqual,
   isSlotAllowedOnDay,
   isSlotExplicitlyWithoutGroup,
   makeSlotGroupKey,
   normalizeSlotGroups,
+  splitGroupTags,
 } from '../data/schedules';
 import {
   permanentlyDeleteTeacherSlot,
@@ -464,8 +466,17 @@ export function AdminTeacherScheduleModal({
         return next;
       });
     } else if (clean) {
-      await onCreateGroupSigla(clean);
-      setDraftSlotGroups((prev) => ({ ...prev, [key]: clean }));
+      const parts = splitGroupTags(clean);
+      const uniqueParts = Array.from(
+        new Map(parts.map((p) => [p.toLowerCase(), p])).values()
+      );
+      for (const part of uniqueParts) {
+        await onCreateGroupSigla(part);
+      }
+      setDraftSlotGroups((prev) => ({
+        ...prev,
+        [key]: uniqueParts.join(', '),
+      }));
     } else {
       setDraftSlotGroups((prev) => {
         const next = { ...prev };
@@ -852,6 +863,7 @@ export function AdminTeacherScheduleModal({
                   availableSiglas={availableGroupSiglas}
                   availableAgrupadas={agrupadaGrupoOptions.agrupadas}
                   availableGrupos={agrupadaGrupoOptions.grupos}
+                  allowMultiple={isPhysicalEducationTeacher(teacher)}
                   isExplicitOverride={Boolean(explicitSigla)}
                   isExplicitNoGroup={explicitNoGrp}
                   hasTeacherDefaultGroup={tDefGroups.length > 0}

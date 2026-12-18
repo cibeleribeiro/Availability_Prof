@@ -79,6 +79,7 @@ import {
   groupSlotsByPeriod,
   isNoGroupTag,
   isNoRoomLocation,
+  isPhysicalEducationTeacher,
   isSlotAllowedOnDay,
   isSlotExplicitlyWithoutGroup,
   isSlotExplicitlyWithoutRoom,
@@ -5728,6 +5729,7 @@ export function AdminDashboard({
                             availableSiglas={allAvailableGroupSiglas}
                             availableAgrupadas={agrupadaGrupoOptions.agrupadas}
                             availableGrupos={agrupadaGrupoOptions.grupos}
+                            allowMultiple={isPhysicalEducationTeacher(t)}
                             isExplicitOverride={Boolean(explicitSlotGroup)}
                             isExplicitNoGroup={explicitNoGroup}
                             hasTeacherDefaultGroup={tGroups.length > 0}
