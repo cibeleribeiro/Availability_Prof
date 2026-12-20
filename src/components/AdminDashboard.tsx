@@ -10,6 +10,7 @@ import {
   Cloud,
   CloudOff,
   Database,
+  DoorOpen,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -154,6 +155,7 @@ import {
   AdminByTeacherView,
   teacherActsInSegment,
 } from './AdminScheduleViews';
+import { AdminFreeLocationsView } from './AdminFreeLocationsView';
 import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
 import { AgrupadaGrupoFilterBar, GroupTagBadge } from './GroupTagBadge';
 import { LocationTagPicker } from './LocationTagPicker';
@@ -170,6 +172,7 @@ type AdminTab =
   | 'consolidated'
   | 'by_teacher'
   | 'by_location'
+  | 'free_locations'
   | 'teachers'
   | 'exports';
 
@@ -2710,6 +2713,18 @@ export function AdminDashboard({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('free_locations')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'free_locations'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <DoorOpen className="h-4 w-4" />
+          Locais Livres
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('teachers')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
             activeTab === 'teachers'
@@ -4398,6 +4413,40 @@ export function AdminDashboard({
           }}
           onHoverTeacher={showTeacherLocationTip}
           onLeaveTeacher={hideTeacherLocationTip}
+          historyControls={historyControls}
+        />
+      )}
+
+      {/* ABA: TODOS OS LOCAIS LIVRES DA ESCOLA NUMA MESMA TABELA */}
+      {activeTab === 'free_locations' && (
+        <AdminFreeLocationsView
+          teachers={teachers}
+          allAvailableLocationTags={allAvailableLocationTags}
+          onOpenCellModal={(
+            segment,
+            day,
+            slotId,
+            preferredLocation,
+            preferredTeacherId,
+            options
+          ) => {
+            setCellMoveTeacherId(null);
+            setCellSiglaTeacherId(null);
+            setCellMoveTarget('');
+            setCellAddTeacherId(preferredTeacherId ?? '');
+            setCellAddLocation(preferredLocation ?? '');
+            setSelectedCellRef({
+              segment,
+              day,
+              slotId,
+              preferredLocation,
+              focusTeacherId: options?.focusTeacherId,
+              locationKeyFilter: options?.locationKeyFilter,
+              locationKeysFilter: options?.locationKeysFilter,
+              useFilters: options?.useFilters,
+            });
+          }}
+          onJumpToLocationView={() => setActiveTab('by_location')}
           historyControls={historyControls}
         />
       )}
