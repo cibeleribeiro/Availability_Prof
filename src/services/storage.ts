@@ -17,6 +17,7 @@ import {
   NO_GROUP_SLOT_VALUE,
   NO_ROOM_SLOT_VALUE,
   type DayKey,
+  type PatioScheduleEntry,
   type SegmentKey,
   type SlotGroupMap,
   type TeacherRecord,
@@ -42,6 +43,7 @@ const LOCAL_STORAGE_KEY = 'gradedocente_teachers_v1';
 const LOCAL_LOCATIONS_KEY = 'gradedocente_location_tags_v1';
 const LOCAL_GROUP_SIGLAS_KEY = 'gradedocente_group_siglas_v1';
 const LOCAL_ADMIN_PREFS_KEY = 'gradedocente_admin_prefs_v1';
+const LOCAL_PATIO_SCHEDULES_KEY = 'gradedocente_patio_schedules_v1';
 const ADMIN_PASS_STORAGE_KEY = 'gradedocente_admin_pass_v1';
 const COLLECTION_NAME = 'teacher_availabilities';
 const SETTINGS_COLLECTION = 'app_settings';
@@ -2045,4 +2047,157 @@ export async function seedDemoTeachers(): Promise<void> {
   ];
 
   await importTeachersBatch(demo);
+}
+
+const PATIO_LOCAL_EVENT = 'gradedocente:patio-schedules-updated';
+
+function normalizePatioEntriesList(raw: unknown): PatioScheduleEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is PatioScheduleEntry => {
+      if (!item || typeof item !== 'object') return false;
+      const obj = item as Record<string, unknown>;
+      return (
+        typeof obj.id === 'string' &&
+        typeof obj.agrupada === 'string' &&
+        typeof obj.day === 'string' &&
+        typeof obj.startMinutes === 'number' &&
+        typeof obj.endMinutes === 'number' &&
+        typeof obj.location === 'string'
+      );
+    })
+    .map((e) => ({
+      ...e,
+      agrupada: e.agrupada.trim().replace(/\s+/g, ' '),
+      location: e.location.trim().replace(/\s+/g, ' '),
+    }));
+}
+
+export function readLocalPatioSchedules(): PatioScheduleEntry[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_PATIO_SCHEDULES_KEY);
+    if (!raw) return [];
+    return normalizePatioEntriesList(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalPatioSchedules(entries: PatioScheduleEntry[]): void {
+  try {
+    localStorage.setItem(LOCAL_PATIO_SCHEDULES_KEY, JSON.stringify(entries));
+    window.dispatchEvent(new CustomEvent(PATIO_LOCAL_EVENT));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function subscribePatioSchedules(
+  onData: (entries: PatioScheduleEntry[]) => void
+): () => void {
+  onData(readLocalPatioSchedules());
+
+  const handleLocalChange = () => {
+    onData(readLocalPatioSchedules());
+  };
+  window.addEventListener(PATIO_LOCAL_EVENT, handleLocalChange);
+
+  const db = getDb();
+  if (!db) {
+    return () => {
+      window.removeEventListener(PATIO_LOCAL_EVENT, handleLocalChange);
+    };
+  }
+
+  const ref = doc(db, SETTINGS_COLLECTION, 'patio_schedules');
+  const unsub = onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as { entries?: unknown } | undefined;
+      const entries = normalizePatioEntriesList(data?.entries ?? []);
+      writeLocalPatioSchedules(entries);
+      onData(entries);
+    },
+    (err) => {
+      console.error('Erro ao sincronizar horários de pátio na nuvem:', err);
+    }
+  );
+
+  return () => {
+    window.removeEventListener(PATIO_LOCAL_EVENT, handleLocalChange);
+    unsub();
+  };
+}
+
+export async function saveAllPatioSchedules(
+  entries: PatioScheduleEntry[]
+): Promise<void> {
+  const clean = normalizePatioEntriesList(entries);
+  writeLocalPatioSchedules(clean);
+  const db = getDb();
+  if (db) {
+    await setDoc(
+      doc(db, SETTINGS_COLLECTION, 'patio_schedules'),
+      stripUndefinedDeep({
+        entries: clean,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
+  }
+}
+
+export async function upsertPatioScheduleEntries(
+  items: Array<
+    Omit<PatioScheduleEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  >,
+  currentEntries?: PatioScheduleEntry[]
+): Promise<PatioScheduleEntry[]> {
+  const now = new Date().toISOString();
+  const base = [...(currentEntries ?? readLocalPatioSchedules())];
+
+  for (const item of items) {
+    const cleanAg = item.agrupada.trim().replace(/\s+/g, ' ');
+    const cleanLoc = item.location.trim().replace(/\s+/g, ' ');
+    if (!cleanAg || !cleanLoc) continue;
+    if (item.id) {
+      const idx = base.findIndex((e) => e.id === item.id);
+      if (idx >= 0) {
+        base[idx] = {
+          ...base[idx],
+          ...item,
+          id: item.id,
+          agrupada: cleanAg,
+          location: cleanLoc,
+          updatedAt: now,
+        };
+        continue;
+      }
+    }
+    const newId =
+      item.id ??
+      `patio_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    base.push({
+      ...item,
+      id: newId,
+      agrupada: cleanAg,
+      location: cleanLoc,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  await saveAllPatioSchedules(base);
+  return base;
+}
+
+export async function deletePatioScheduleEntry(
+  id: string,
+  currentEntries?: PatioScheduleEntry[]
+): Promise<PatioScheduleEntry[]> {
+  const base = currentEntries ?? readLocalPatioSchedules();
+  const next = base.filter((e) => e.id !== id);
+  await saveAllPatioSchedules(next);
+  return next;
 }

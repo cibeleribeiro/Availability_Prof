@@ -51,6 +51,7 @@ import {
   NO_GROUP_SLOT_VALUE,
   NO_ROOM_SLOT_VALUE,
   type OverlapConflict,
+  type PatioScheduleEntry,
   type SegmentKey,
   type SlotGroupMap,
   type TeacherRecord,
@@ -98,6 +99,7 @@ import {
   addGroupSigla,
   addTeacherSlot,
   clearAllTeacherGroups,
+  deletePatioScheduleEntry,
   deleteTeacher,
   getAdminPassword,
   getUnsyncedLocalSummary,
@@ -127,9 +129,11 @@ import {
   subscribeEnabledGroupSiglas,
   subscribeGroupSiglas,
   subscribeLocationTags,
+  subscribePatioSchedules,
   syncLocalBackupToFirestore,
   updateTeacherGroups,
   updateTeacherLocations,
+  upsertPatioScheduleEntries,
 } from '../services/storage';
 import {
   exportExcelByGrid,
@@ -156,6 +160,7 @@ import {
   teacherActsInSegment,
 } from './AdminScheduleViews';
 import { AdminFreeLocationsView } from './AdminFreeLocationsView';
+import { AdminPatioAgrupadasView } from './AdminPatioAgrupadasView';
 import { GroupSiglaPicker, TeacherGroupPicker } from './GroupSiglaPicker';
 import { AgrupadaGrupoFilterBar, GroupTagBadge } from './GroupTagBadge';
 import { LocationTagPicker } from './LocationTagPicker';
@@ -173,6 +178,7 @@ type AdminTab =
   | 'by_teacher'
   | 'by_location'
   | 'free_locations'
+  | 'patio_agrupadas'
   | 'teachers'
   | 'exports';
 
@@ -247,6 +253,12 @@ export function AdminDashboard({
       setCatalogTags(allTags);
       setCustomLocationTags(custom);
     });
+  }, []);
+
+  const [patioEntries, setPatioEntries] = useState<PatioScheduleEntry[]>([]);
+
+  useEffect(() => {
+    return subscribePatioSchedules(setPatioEntries);
   }, []);
 
   const allAvailableLocationTags = useMemo(() => {
@@ -2725,6 +2737,29 @@ export function AdminDashboard({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('patio_agrupadas')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
+            activeTab === 'patio_agrupadas'
+              ? 'bg-amber-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Sparkles className="h-4 w-4" />
+          Pátio / Agrupadas
+          {patioEntries.length > 0 && (
+            <span
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                activeTab === 'patio_agrupadas'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {patioEntries.length}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('teachers')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer ${
             activeTab === 'teachers'
@@ -4422,6 +4457,7 @@ export function AdminDashboard({
         <AdminFreeLocationsView
           teachers={teachers}
           allAvailableLocationTags={allAvailableLocationTags}
+          patioEntries={patioEntries}
           onOpenCellModal={(
             segment,
             day,
@@ -4447,6 +4483,25 @@ export function AdminDashboard({
             });
           }}
           onJumpToLocationView={() => setActiveTab('by_location')}
+          historyControls={historyControls}
+        />
+      )}
+
+      {/* ABA: PÁTIO POR AGRUPADA COM VERIFICAÇÃO DE QUADRA LIVRE/OCUPADA */}
+      {activeTab === 'patio_agrupadas' && (
+        <AdminPatioAgrupadasView
+          teachers={teachers}
+          availableAgrupadas={agrupadaGrupoOptions.agrupadas}
+          allAvailableLocationTags={allAvailableLocationTags}
+          patioEntries={patioEntries}
+          onUpsertPatioEntries={async (items) => {
+            const next = await upsertPatioScheduleEntries(items, patioEntries);
+            setPatioEntries(next);
+          }}
+          onDeletePatioEntry={async (id) => {
+            const next = await deletePatioScheduleEntry(id, patioEntries);
+            setPatioEntries(next);
+          }}
           historyControls={historyControls}
         />
       )}

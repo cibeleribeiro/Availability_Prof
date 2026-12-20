@@ -17,6 +17,7 @@ import {
   SEGMENTS,
   SEGMENT_LIST,
   type DayKey,
+  type PatioScheduleEntry,
   type SegmentConfig,
   type SegmentKey,
   type TeacherRecord,
@@ -34,9 +35,6 @@ type ShiftScope = 'all' | 'manha' | 'tarde';
 interface BusyInterval {
   startMinutes: number;
   endMinutes: number;
-  teacher: TeacherRecord;
-  segment: SegmentConfig;
-  slot: TimeSlot;
 }
 
 interface UnifiedTimeRow {
@@ -131,6 +129,7 @@ function computeFreeWindowsForBand(
 interface AdminFreeLocationsViewProps {
   teachers: TeacherRecord[];
   allAvailableLocationTags: string[];
+  patioEntries?: PatioScheduleEntry[];
   onOpenCellModal: (
     segment: SegmentKey,
     day: DayKey,
@@ -146,6 +145,7 @@ interface AdminFreeLocationsViewProps {
 export function AdminFreeLocationsView({
   teachers,
   allAvailableLocationTags,
+  patioEntries = [],
   onOpenCellModal,
   onJumpToLocationView,
   historyControls,
@@ -182,7 +182,7 @@ export function AdminFreeLocationsView({
     });
   }, [orderedLocations, searchLoc, selectedLocFilters]);
 
-  // Mapa completo de ocupação real de cada local por dia considerando TODOS os segmentos
+  // Mapa completo de ocupação real de cada local por dia considerando TODOS os segmentos e pátios das agrupadas
   const busyByLocationAndDay = useMemo(() => {
     const map = new Map<string, Record<DayKey, BusyInterval[]>>();
     for (const loc of orderedLocations) {
@@ -219,17 +219,29 @@ export function AdminFreeLocationsView({
               byDay[day.key].push({
                 startMinutes: slot.startMinutes,
                 endMinutes: slot.endMinutes,
-                teacher: t,
-                segment: seg,
-                slot,
               });
             }
           }
         }
       }
     }
+
+    for (const entry of patioEntries) {
+      const key = entry.location.trim().toLowerCase();
+      if (!key) continue;
+      let byDay = map.get(key);
+      if (!byDay) {
+        byDay = { seg: [], ter: [], qua: [], qui: [], sex: [] };
+        map.set(key, byDay);
+      }
+      byDay[entry.day].push({
+        startMinutes: entry.startMinutes,
+        endMinutes: entry.endMinutes,
+      });
+    }
+
     return map;
-  }, [orderedLocations, teachers]);
+  }, [orderedLocations, teachers, patioEntries]);
 
   function isLocationFreeInRange(
     loc: string,

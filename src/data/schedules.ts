@@ -1579,3 +1579,160 @@ export function isTeacherModifiedByAdmin(teacher: TeacherRecord): boolean {
   );
 }
 
+export interface PatioScheduleEntry {
+  id: string;
+  agrupada: string;
+  day: DayKey;
+  startMinutes: number;
+  endMinutes: number;
+  location: string;
+  segment?: SegmentKey;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_PATIO_LOCATIONS: string[] = [
+  'Pátio vermelho',
+  'Alpendre',
+  'Pátio',
+  'Quadra',
+  'Quadra, pátio vermelho e alpendre',
+];
+
+export function formatMinutesClock(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseClockToMinutes(hhmm: string): number | null {
+  const match = String(hhmm ?? '')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+export function isQuadraLocationName(loc?: string | null): boolean {
+  const norm = normalizeLocationKey(String(loc ?? ''));
+  return norm.includes('quadra');
+}
+
+export interface QuadraOccupantInfo {
+  kind: 'teacher' | 'patio';
+  label: string;
+  detail: string;
+  location: string;
+  startMinutes: number;
+  endMinutes: number;
+}
+
+export function findQuadraOccupantsAtTime(
+  teachers: TeacherRecord[],
+  patioEntries: PatioScheduleEntry[],
+  day: DayKey,
+  startMinutes: number,
+  endMinutes: number,
+  excludePatioId?: string
+): { free: boolean; occupants: QuadraOccupantInfo[] } {
+  const occupants: QuadraOccupantInfo[] = [];
+
+  for (const t of teachers) {
+    for (const seg of SEGMENT_LIST) {
+      if (!t.segments.includes(seg.key)) continue;
+      for (const slotId of t.availability[seg.key]?.[day] ?? []) {
+        const slot = seg.slots.find((s) => s.id === slotId);
+        if (!slot) continue;
+        if (!(slot.startMinutes < endMinutes && startMinutes < slot.endMinutes)) {
+          continue;
+        }
+        const effLocs = getEffectiveSlotLocations(t, seg.key, day, slotId);
+        const quadraLoc = effLocs.find((l) => isQuadraLocationName(l));
+        if (!quadraLoc) continue;
+        const slotGroup = getSlotGroup(t, seg.key, day, slotId);
+        occupants.push({
+          kind: 'teacher',
+          label: t.name,
+          detail: `${t.subjects} • ${seg.shortName} (${slot.label})${slotGroup ? ` • ${slotGroup}` : ''}`,
+          location: quadraLoc,
+          startMinutes: slot.startMinutes,
+          endMinutes: slot.endMinutes,
+        });
+      }
+    }
+  }
+
+  for (const entry of patioEntries) {
+    if (excludePatioId && entry.id === excludePatioId) continue;
+    if (entry.day !== day) continue;
+    if (!(entry.startMinutes < endMinutes && startMinutes < entry.endMinutes)) {
+      continue;
+    }
+    if (!isQuadraLocationName(entry.location)) continue;
+    occupants.push({
+      kind: 'patio',
+      label: `Pátio: Agrupada ${entry.agrupada}`,
+      detail: `${entry.location} • ${formatMinutesClock(entry.startMinutes)}–${formatMinutesClock(entry.endMinutes)}`,
+      location: entry.location,
+      startMinutes: entry.startMinutes,
+      endMinutes: entry.endMinutes,
+    });
+  }
+
+  return { free: occupants.length === 0, occupants };
+}
+
+export interface AgrupadaClassOverlapInfo {
+  teacher: TeacherRecord;
+  segment: SegmentConfig;
+  slot: TimeSlot;
+  groupTag: string;
+  locations: string[];
+}
+
+export function findAgrupadaClassOverlapsAtTime(
+  teachers: TeacherRecord[],
+  agrupada: string,
+  day: DayKey,
+  startMinutes: number,
+  endMinutes: number
+): AgrupadaClassOverlapInfo[] {
+  const target = agrupada.trim().replace(/\s+/g, ' ').toLowerCase();
+  if (!target) return [];
+  const results: AgrupadaClassOverlapInfo[] = [];
+
+  for (const t of teachers) {
+    for (const seg of SEGMENT_LIST) {
+      if (!t.segments.includes(seg.key)) continue;
+      for (const slotId of t.availability[seg.key]?.[day] ?? []) {
+        const slot = seg.slots.find((s) => s.id === slotId);
+        if (!slot) continue;
+        if (!(slot.startMinutes < endMinutes && startMinutes < slot.endMinutes)) {
+          continue;
+        }
+        const rawGroup = getSlotGroup(t, seg.key, day, slotId);
+        if (!rawGroup) continue;
+        const matchesAg = splitGroupTags(rawGroup).some((tag) => {
+          const parsed = parseGroupTagParts(tag);
+          return parsed.agrupada.toLowerCase() === target;
+        });
+        if (!matchesAg) continue;
+        results.push({
+          teacher: t,
+          segment: seg,
+          slot,
+          groupTag: rawGroup,
+          locations: getEffectiveSlotLocations(t, seg.key, day, slotId),
+        });
+      }
+    }
+  }
+  return results;
+}
