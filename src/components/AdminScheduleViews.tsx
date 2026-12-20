@@ -96,6 +96,7 @@ export function teacherActsInSegment(t: TeacherRecord, seg: SegmentKey): boolean
 export interface OpenCellModalOptions {
   focusTeacherId?: string;
   locationKeyFilter?: string;
+  locationKeysFilter?: string[];
   useFilters?: boolean;
 }
 
@@ -1461,6 +1462,8 @@ interface TimelineEvent {
   startMinutes: number;
   endMinutes: number;
   groupSigla: string;
+  matchedLocations: string[];
+  isSlotUnassigned: boolean;
 }
 
 interface PositionedTimelineEvent extends TimelineEvent {
@@ -1468,6 +1471,13 @@ interface PositionedTimelineEvent extends TimelineEvent {
   colCount: number;
   isRoomConflict: boolean;
   isTeacherOverlap: boolean;
+}
+
+function eventsShareConcreteRoom(a: TimelineEvent, b: TimelineEvent): boolean {
+  if (a.isSlotUnassigned || b.isSlotUnassigned) return false;
+  return a.matchedLocations.some((la) =>
+    b.matchedLocations.some((lb) => lb.toLowerCase() === la.toLowerCase())
+  );
 }
 
 function layoutDayEvents(
@@ -1530,7 +1540,8 @@ function layoutDayEvents(
             other.id !== ev.id &&
             other.teacher.id !== ev.teacher.id &&
             other.startMinutes < ev.endMinutes &&
-            ev.startMinutes < other.endMinutes
+            ev.startMinutes < other.endMinutes &&
+            eventsShareConcreteRoom(ev, other)
         );
       const overlapsSameTeacher = cluster.some(
         (other) =>
@@ -1577,6 +1588,8 @@ const PX_PER_MIN = 1.65;
 
 function OverlaidLocationTimeline({
   locationKey,
+  locationKeys,
+  allAvailableLocationTags = [],
   groupTeachers,
   allTeachers,
   isUnassigned,
@@ -1594,6 +1607,8 @@ function OverlaidLocationTimeline({
   onLeaveTeacher,
 }: {
   locationKey: string;
+  locationKeys?: string[];
+  allAvailableLocationTags?: string[];
   groupTeachers: TeacherRecord[];
   allTeachers: TeacherRecord[];
   isUnassigned: boolean;
@@ -1637,7 +1652,13 @@ function OverlaidLocationTimeline({
     isOffered: boolean;
   } | null>(null);
 
-  // Reúne TODAS as aulas de TODOS os segmentos (Infantil + Fund. I + Fund. II) que ocorrem especificamente neste local
+  const targetKeys = useMemo(
+    () => (locationKeys && locationKeys.length > 0 ? locationKeys : [locationKey]),
+    [locationKeys, locationKey]
+  );
+  const isMultiLocationOverlay = targetKeys.length > 1;
+
+  // Reúne TODAS as aulas de TODOS os segmentos (Infantil + Fund. I + Fund. II) que ocorrem no(s) local(is) selecionado(s)
   const allEvents = useMemo(() => {
     const list: TimelineEvent[] = [];
     for (const t of groupTeachers) {
@@ -1646,7 +1667,10 @@ function OverlaidLocationTimeline({
         for (const day of DAYS) {
           const ids = t.availability[seg.key]?.[day.key] ?? [];
           for (const id of ids) {
-            if (!teacherSlotMatchesLocation(t, locationKey, seg.key, day.key, id)) {
+            const matchingKeys = targetKeys.filter((lk) =>
+              teacherSlotMatchesLocation(t, lk, seg.key, day.key, id)
+            );
+            if (matchingKeys.length === 0) {
               continue;
             }
             if (
@@ -1655,10 +1679,8 @@ function OverlaidLocationTimeline({
             ) {
               continue;
             }
-            if (
-              !showWithoutRoom &&
-              getEffectiveSlotLocations(t, seg.key, day.key, id).length === 0
-            ) {
+            const effLocs = getEffectiveSlotLocations(t, seg.key, day.key, id);
+            if (!showWithoutRoom && effLocs.length === 0) {
               continue;
             }
             if (
@@ -1675,6 +1697,13 @@ function OverlaidLocationTimeline({
             }
             const slot = seg.slots.find((s) => s.id === id);
             if (!slot) continue;
+            const matchedConcreteLocs = effLocs.filter((loc) =>
+              matchingKeys.some(
+                (k) => k !== '__none__' && k.toLowerCase() === loc.toLowerCase()
+              )
+            );
+            const isSlotUnassigned =
+              matchedConcreteLocs.length === 0 && matchingKeys.includes('__none__');
             list.push({
               id: `${t.id}|${seg.key}|${day.key}|${slot.id}`,
               teacher: t,
@@ -1684,13 +1713,15 @@ function OverlaidLocationTimeline({
               startMinutes: slot.startMinutes,
               endMinutes: slot.endMinutes,
               groupSigla: getSlotGroup(t, seg.key, day.key, slot.id),
+              matchedLocations: matchedConcreteLocs,
+              isSlotUnassigned,
             });
           }
         }
       }
     }
     return list;
-  }, [groupTeachers, locationKey, selectedAgrupadas, selectedGrupos, showWithoutGroup, showWithoutRoom]);
+  }, [groupTeachers, targetKeys, selectedAgrupadas, selectedGrupos, showWithoutGroup, showWithoutRoom]);
 
   const { roomConflictPairs, teacherOverlapPairs } = useMemo(() => {
     let roomPairs = 0;
@@ -1705,7 +1736,7 @@ function OverlaidLocationTimeline({
           ) {
             if (dayEvs[i].teacher.id === dayEvs[j].teacher.id) {
               teacherPairs += 1;
-            } else if (!isUnassigned) {
+            } else if (!isUnassigned && eventsShareConcreteRoom(dayEvs[i], dayEvs[j])) {
               roomPairs += 1;
             }
           }
@@ -1846,7 +1877,9 @@ function OverlaidLocationTimeline({
   if (allEvents.length === 0) {
     return (
       <div className="p-6 text-center text-xs text-slate-500">
-        Nenhuma aula marcada para este local em nenhum segmento.
+        {isMultiLocationOverlay
+          ? 'Nenhuma aula marcada nos locais selecionados em nenhum segmento.'
+          : 'Nenhuma aula marcada para este local em nenhum segmento.'}
       </div>
     );
   }
@@ -1893,12 +1926,16 @@ function OverlaidLocationTimeline({
           {(!isUnassigned && roomConflictPairs === 0 && teacherOverlapPairs === 0) && (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
               <Check className="h-3.5 w-3.5 text-emerald-600" />
-              Sem conflitos entre segmentos
+              {isMultiLocationOverlay
+                ? 'Sem conflitos na mesma sala'
+                : 'Sem conflitos entre segmentos'}
             </span>
           )}
           {!isUnassigned && (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200/80 bg-white px-2 py-0.5 text-[10px] font-medium text-emerald-800">
-              Faixas em branco = horário livre neste local
+              {isMultiLocationOverlay
+                ? 'Faixas em branco = todos os locais selecionados livres'
+                : 'Faixas em branco = horário livre neste local'}
             </span>
           )}
         </div>
@@ -2165,6 +2202,13 @@ function OverlaidLocationTimeline({
                             ev.teacher,
                             cellLabelMode
                           );
+                          const primaryLocTheme =
+                            ev.matchedLocations.length > 0
+                              ? getLocationColorTheme(
+                                  ev.matchedLocations[0],
+                                  allAvailableLocationTags
+                                )
+                              : null;
 
                           return (
                             <button
@@ -2196,11 +2240,17 @@ function OverlaidLocationTimeline({
                                   ev.segment.key,
                                   day.key,
                                   ev.slot.id,
-                                  isUnassigned ? undefined : locationKey,
+                                  ev.matchedLocations[0] ??
+                                    (isUnassigned ? undefined : locationKey),
                                   undefined,
                                   {
                                     focusTeacherId: ev.teacher.id,
-                                    locationKeyFilter: locationKey,
+                                    locationKeyFilter: isMultiLocationOverlay
+                                      ? undefined
+                                      : locationKey,
+                                    locationKeysFilter: isMultiLocationOverlay
+                                      ? targetKeys
+                                      : undefined,
                                     useFilters: true,
                                   }
                                 );
@@ -2226,14 +2276,14 @@ function OverlaidLocationTimeline({
                                     ? `${ev.teacher.name} (${ev.teacher.subjects}): mesma sala ocupada por outro professor neste horário`
                                     : ev.isTeacherOverlap
                                       ? `${ev.teacher.name} (${ev.teacher.subjects}): professor sobreposto no mesmo horário`
-                                      : isUnassigned
+                                      : ev.isSlotUnassigned
                                         ? `${ev.teacher.name} (${ev.teacher.subjects}) • ${ev.segment.shortName} ${ev.slot.label} • Sem sala (disponível, precisa ter uma sala — não ocupa local)`
-                                        : `${ev.teacher.name} (${ev.teacher.subjects}) • ${ev.segment.shortName} ${ev.slot.label} • Arraste para mudar de horário`
+                                        : `${ev.teacher.name} (${ev.teacher.subjects})${ev.matchedLocations.length > 0 ? ` • ${ev.matchedLocations.join(', ')}` : ''} • ${ev.segment.shortName} ${ev.slot.label} • Arraste para mudar de horário`
                               }
                               className={`absolute rounded-lg border px-1.5 py-1 text-left overflow-hidden flex flex-col justify-between transition hover:z-20 hover:shadow-md cursor-grab active:cursor-grabbing ${
                                 isBeingDragged ? 'opacity-40' : ''
                               } ${
-                                isUnassigned ? 'border-dashed' : ''
+                                isUnassigned || ev.isSlotUnassigned ? 'border-dashed' : ''
                               } ${
                                 ev.isRoomConflict
                                   ? 'border-rose-500 bg-rose-50/95 text-rose-950 ring-2 ring-rose-400/75 shadow-xs'
@@ -2241,7 +2291,9 @@ function OverlaidLocationTimeline({
                                     ? 'border-amber-500 bg-amber-50/95 text-amber-950 ring-2 ring-amber-400/70 shadow-xs'
                                     : cellColorMode === 'subject'
                                       ? `${getSubjectColorTheme(ev.teacher.subjects).badge} shadow-2xs hover:brightness-95`
-                                      : `${ev.segment.badgeClasses} shadow-2xs hover:brightness-95`
+                                      : isMultiLocationOverlay && primaryLocTheme
+                                        ? `${primaryLocTheme.badge} shadow-2xs hover:brightness-95`
+                                        : `${ev.segment.badgeClasses} shadow-2xs hover:brightness-95`
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1 leading-none">
@@ -2253,7 +2305,7 @@ function OverlaidLocationTimeline({
                                 <span className="text-[9px] font-bold tabular-nums opacity-85 truncate">
                                   {ev.slot.label}
                                 </span>
-                                {isUnassigned && (
+                                {(isUnassigned || ev.isSlotUnassigned) && (
                                   <span className="rounded bg-amber-200 border border-amber-400 px-1 py-0.2 text-[8px] font-bold text-amber-950 leading-none shrink-0">
                                     Sem sala
                                   </span>
@@ -2278,6 +2330,26 @@ function OverlaidLocationTimeline({
                                 {ev.groupSigla && (
                                   <GroupTagBadge value={ev.groupSigla} size="xs" />
                                 )}
+                                {isMultiLocationOverlay &&
+                                  ev.matchedLocations.map((loc) => {
+                                    const lTheme = getLocationColorTheme(
+                                      loc,
+                                      allAvailableLocationTags
+                                    );
+                                    return (
+                                      <span
+                                        key={loc}
+                                        className={`inline-flex items-center gap-0.5 rounded px-1 py-0.2 text-[8.5px] font-bold border bg-white/85 shrink-0 ${lTheme.badge}`}
+                                      >
+                                        <span
+                                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${lTheme.dot}`}
+                                        />
+                                        <span className="truncate max-w-[68px]">
+                                          {loc}
+                                        </span>
+                                      </span>
+                                    );
+                                  })}
                               </div>
                             </button>
                           );
@@ -2379,6 +2451,8 @@ export function AdminByLocationView({
   historyControls,
 }: AdminByLocationViewProps) {
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
+  const [overlayLocationsMode, setOverlayLocationsMode] = useState(false);
+  const [selectedOverlayLocations, setSelectedOverlayLocations] = useState<string[]>([]);
   const [segmentScope, setSegmentScope] = useState<SegmentKey | 'all'>('all');
   const [internalAgrupadas, setInternalAgrupadas] = useState<string[]>([]);
   const [internalGrupos, setInternalGrupos] = useState<string[]>([]);
@@ -2412,15 +2486,19 @@ export function AdminByLocationView({
     setMergedOverrideByLoc((prev) => ({ ...prev, [low]: merged }));
   }
 
+  type LocationGroupItem = {
+    key: string;
+    label: string;
+    isUnassigned: boolean;
+    teachers: TeacherRecord[];
+    totalSlots: number;
+    overlayKeys?: string[];
+    overlaySubGroups?: LocationGroupItem[];
+  };
+
   // Conta quantos professores e aulas ocorrem especificamente em cada local
   const locationGroups = useMemo(() => {
-    const groups: Array<{
-      key: string;
-      label: string;
-      isUnassigned: boolean;
-      teachers: TeacherRecord[];
-      totalSlots: number;
-    }> = [];
+    const groups: LocationGroupItem[] = [];
 
     const countLocSlotsForTeacher = (t: TeacherRecord, locKey: string) => {
       let c = 0;
@@ -2501,7 +2579,106 @@ export function AdminByLocationView({
     return groups;
   }, [allAvailableLocationTags, teachers, hasGroupFilter, activeAgrupadas, activeGrupos, showWithoutGroup, showWithoutRoom]);
 
-  const displayedGroups = useMemo(() => {
+  const selectedOverlayGroups = useMemo(() => {
+    if (!overlayLocationsMode) return [];
+    const selectedSet = new Set(
+      selectedOverlayLocations.map((k) => k.toLowerCase())
+    );
+    return locationGroups.filter((g) => selectedSet.has(g.key.toLowerCase()));
+  }, [overlayLocationsMode, locationGroups, selectedOverlayLocations]);
+
+  function handleToggleOverlayLocationsMode(): void {
+    if (overlayLocationsMode) {
+      setOverlayLocationsMode(false);
+      return;
+    }
+    const validExisting = selectedOverlayLocations.filter((k) =>
+      locationGroups.some((g) => g.key.toLowerCase() === k.toLowerCase())
+    );
+    if (validExisting.length === 0) {
+      const activePool = locationGroups.filter((g) => g.teachers.length > 0);
+      const pool = activePool.length > 0 ? activePool : locationGroups;
+      const seedKeys: string[] = [];
+      if (selectedLocation !== 'all') {
+        const current = locationGroups.find(
+          (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
+        );
+        if (current) seedKeys.push(current.key);
+      }
+      for (const g of pool) {
+        if (seedKeys.length >= 2) break;
+        if (!seedKeys.some((k) => k.toLowerCase() === g.key.toLowerCase())) {
+          seedKeys.push(g.key);
+        }
+      }
+      setSelectedOverlayLocations(seedKeys);
+    }
+    setOverlayLocationsMode(true);
+  }
+
+  function toggleOverlayLocationKey(locKey: string): void {
+    const low = locKey.toLowerCase();
+    setSelectedOverlayLocations((prev) =>
+      prev.some((k) => k.toLowerCase() === low)
+        ? prev.filter((k) => k.toLowerCase() !== low)
+        : [...prev, locKey]
+    );
+  }
+
+  const displayedGroups = useMemo((): LocationGroupItem[] => {
+    if (overlayLocationsMode) {
+      if (selectedOverlayGroups.length === 0) return [];
+      const overlayKeys = selectedOverlayGroups.map((g) => g.key);
+      const teacherMap = new Map<string, TeacherRecord>();
+      for (const g of selectedOverlayGroups) {
+        for (const t of g.teachers) {
+          teacherMap.set(t.id, t);
+        }
+      }
+      const combinedTeachers = Array.from(teacherMap.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, 'pt-BR')
+      );
+      let totalSlots = 0;
+      for (const t of combinedTeachers) {
+        for (const segKey of t.segments) {
+          for (const day of DAYS) {
+            for (const slotId of t.availability[segKey]?.[day.key] ?? []) {
+              if (
+                overlayKeys.some((lk) =>
+                  teacherSlotMatchesLocation(t, lk, segKey, day.key, slotId)
+                ) &&
+                slotMatchesAgrupadaGrupoFilter(
+                  t,
+                  segKey,
+                  day.key,
+                  slotId,
+                  activeAgrupadas,
+                  activeGrupos
+                ) &&
+                (showWithoutGroup ||
+                  getSlotGroup(t, segKey, day.key, slotId).trim().length > 0) &&
+                (showWithoutRoom ||
+                  getEffectiveSlotLocations(t, segKey, day.key, slotId).length > 0)
+              ) {
+                totalSlots += 1;
+              }
+            }
+          }
+        }
+      }
+      return [
+        {
+          key: '__overlay__',
+          label: selectedOverlayGroups.map((g) => g.label).join(' + '),
+          isUnassigned: selectedOverlayGroups.every((g) => g.isUnassigned),
+          teachers: combinedTeachers,
+          totalSlots,
+          overlayKeys,
+          overlaySubGroups: selectedOverlayGroups,
+        },
+      ];
+    }
+
     if (selectedLocation === 'all') {
       if (hasGroupFilter || !showWithoutGroup || !showWithoutRoom) {
         return locationGroups.filter((g) => g.totalSlots > 0);
@@ -2513,7 +2690,17 @@ export function AdminByLocationView({
     return locationGroups.filter(
       (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
     );
-  }, [locationGroups, selectedLocation, hasGroupFilter, showWithoutGroup, showWithoutRoom]);
+  }, [
+    overlayLocationsMode,
+    selectedOverlayGroups,
+    locationGroups,
+    selectedLocation,
+    hasGroupFilter,
+    activeAgrupadas,
+    activeGrupos,
+    showWithoutGroup,
+    showWithoutRoom,
+  ]);
 
   const segmentsToInspect = useMemo(
     () =>
@@ -2627,6 +2814,26 @@ export function AdminByLocationView({
                 Unir todos os segmentos
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleToggleOverlayLocationsMode}
+              aria-pressed={overlayLocationsMode}
+              title="Sobrepor 2 ou mais locais juntos na mesma grade para comparar horários"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                overlayLocationsMode
+                  ? 'border-violet-600 bg-violet-600 text-white shadow-2xs hover:bg-violet-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Sobrepor locais
+              {overlayLocationsMode && selectedOverlayGroups.length > 0 && (
+                <span className="rounded-full bg-white/25 px-1.5 py-0.2 text-[10px] font-bold tabular-nums">
+                  {selectedOverlayGroups.length}
+                </span>
+              )}
+            </button>
 
             <select
               value={segmentScope}
@@ -2749,22 +2956,52 @@ export function AdminByLocationView({
 
         {/* Pílulas clicáveis de cada local com cor exclusiva */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
-          <button
-            type="button"
-            onClick={() => setSelectedLocation('all')}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
-              selectedLocation === 'all'
-                ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            }`}
-          >
-            <CalendarDays className="h-3 w-3" />
-            Todos os locais ativos
-          </button>
+          {overlayLocationsMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const activePool = locationGroups.filter((g) => g.teachers.length > 0);
+                  const pool = activePool.length > 0 ? activePool : locationGroups;
+                  setSelectedOverlayLocations(pool.map((g) => g.key));
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-violet-300 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-900 hover:bg-violet-100 transition cursor-pointer"
+              >
+                <Layers className="h-3 w-3" />
+                Selecionar todos ativos
+              </button>
+              {selectedOverlayLocations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedOverlayLocations([])}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  Limpar ({selectedOverlayGroups.length})
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSelectedLocation('all')}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                selectedLocation === 'all'
+                  ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <CalendarDays className="h-3 w-3" />
+              Todos os locais ativos
+            </button>
+          )}
 
           {locationGroups.map((group) => {
-            const active =
-              selectedLocation.toLowerCase() === group.key.toLowerCase();
+            const active = overlayLocationsMode
+              ? selectedOverlayLocations.some(
+                  (k) => k.toLowerCase() === group.key.toLowerCase()
+                )
+              : selectedLocation.toLowerCase() === group.key.toLowerCase();
             const theme = group.isUnassigned
               ? {
                   badge: 'bg-slate-100 text-slate-700 border-slate-300',
@@ -2787,7 +3024,14 @@ export function AdminByLocationView({
                     setRenamingLocBusy(true);
                     try {
                       await onRenameLocationTag(group.label, clean);
-                      if (active) setSelectedLocation(clean);
+                      if (selectedLocation.toLowerCase() === group.key.toLowerCase()) {
+                        setSelectedLocation(clean);
+                      }
+                      setSelectedOverlayLocations((prev) =>
+                        prev.map((k) =>
+                          k.toLowerCase() === group.key.toLowerCase() ? clean : k
+                        )
+                      );
                       setEditingLocKey(null);
                     } finally {
                       setRenamingLocBusy(false);
@@ -2828,7 +3072,9 @@ export function AdminByLocationView({
                 key={group.key}
                 className={`inline-flex items-center rounded-full border text-[11px] font-semibold transition ${theme.badge} ${
                   active
-                    ? 'ring-2 ring-slate-900/35 shadow-2xs'
+                    ? overlayLocationsMode
+                      ? 'ring-2 ring-violet-600/75 shadow-2xs'
+                      : 'ring-2 ring-slate-900/35 shadow-2xs'
                     : group.teachers.length === 0
                       ? 'opacity-65 hover:opacity-100'
                       : 'opacity-90 hover:opacity-100'
@@ -2836,14 +3082,22 @@ export function AdminByLocationView({
               >
                 <button
                   type="button"
-                  onClick={() => setSelectedLocation(active ? 'all' : group.key)}
+                  onClick={() =>
+                    overlayLocationsMode
+                      ? toggleOverlayLocationKey(group.key)
+                      : setSelectedLocation(active ? 'all' : group.key)
+                  }
                   className={`inline-flex items-center gap-1.5 py-1 cursor-pointer ${
                     !group.isUnassigned && (onDeleteLocationTag || onRenameLocationTag)
                       ? 'pl-2.5 pr-1'
                       : 'px-2.5'
                   }`}
                 >
-                  <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
+                  {overlayLocationsMode && active ? (
+                    <Check className="h-3 w-3 text-violet-700 shrink-0" />
+                  ) : (
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${theme.dot}`} />
+                  )}
                   <span>{group.label}</span>
                   <span className="rounded-full bg-white/70 px-1.5 py-0.5 text-[10px] font-bold">
                     {group.teachers.length}
@@ -2870,7 +3124,12 @@ export function AdminByLocationView({
                     onClick={async (e) => {
                       e.stopPropagation();
                       await onDeleteLocationTag(group.label);
-                      if (active) setSelectedLocation('all');
+                      if (selectedLocation.toLowerCase() === group.key.toLowerCase()) {
+                        setSelectedLocation('all');
+                      }
+                      setSelectedOverlayLocations((prev) =>
+                        prev.filter((k) => k.toLowerCase() !== group.key.toLowerCase())
+                      );
                     }}
                     className="mr-1 rounded-full p-0.5 opacity-60 hover:opacity-100 hover:bg-rose-200/70 hover:text-rose-900 transition cursor-pointer"
                   >
@@ -2889,7 +3148,15 @@ export function AdminByLocationView({
                 if (!clean) return;
                 await onCreateLocationTag(clean);
                 setNewLocName('');
-                setSelectedLocation(clean);
+                if (overlayLocationsMode) {
+                  setSelectedOverlayLocations((prev) =>
+                    prev.some((k) => k.toLowerCase() === clean.toLowerCase())
+                      ? prev
+                      : [...prev, clean]
+                  );
+                } else {
+                  setSelectedLocation(clean);
+                }
               }}
               className="inline-flex items-center gap-1 ml-auto"
             >
@@ -2912,8 +3179,77 @@ export function AdminByLocationView({
           )}
         </div>
 
+        {/* Opção contextual exibida ao sobrepor múltiplos locais */}
+        {overlayLocationsMode && (
+          <div className="rounded-xl border border-violet-200 bg-violet-50/75 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-violet-950">
+              <Layers className="h-3.5 w-3.5 text-violet-600 shrink-0" />
+              <span>
+                Sobrepondo{' '}
+                <strong>{selectedOverlayGroups.length}</strong>{' '}
+                {selectedOverlayGroups.length === 1 ? 'local' : 'locais'}:
+              </span>
+              {selectedOverlayGroups.map((sg) => {
+                const sgTheme = sg.isUnassigned
+                  ? {
+                      badge: 'bg-amber-50 text-amber-900 border-amber-300',
+                      dot: 'bg-amber-500',
+                    }
+                  : getLocationColorTheme(sg.label, allAvailableLocationTags);
+                return (
+                  <button
+                    key={sg.key}
+                    type="button"
+                    onClick={() => toggleOverlayLocationKey(sg.key)}
+                    title={`Remover ${sg.label} da sobreposição`}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold hover:opacity-80 cursor-pointer ${sgTheme.badge}`}
+                  >
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${sgTheme.dot}`} />
+                    <span>{sg.label}</span>
+                    <X className="h-2.5 w-2.5 opacity-65" />
+                  </button>
+                );
+              })}
+              {selectedOverlayGroups.length < 2 && (
+                <span className="text-[11px] font-normal text-violet-700">
+                  Clique nas pílulas acima para marcar 2 ou mais locais juntos.
+                </span>
+              )}
+            </div>
+            {selectedOverlayGroups.length > 0 && (
+              <div className="inline-flex rounded-xl border border-violet-200 bg-white p-0.5 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setLocationMerged('__overlay__', false)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                    !isLocationMerged('__overlay__')
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  Separado por segmento
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLocationMerged('__overlay__', true)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                    isLocationMerged('__overlay__')
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Unir todos os segmentos
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Opção contextual exibida ao clicar em um local específico */}
-        {selectedLocation !== 'all' &&
+        {!overlayLocationsMode &&
+          selectedLocation !== 'all' &&
           (() => {
             const clickedGroup = locationGroups.find(
               (g) => g.key.toLowerCase() === selectedLocation.toLowerCase()
@@ -2962,22 +3298,47 @@ export function AdminByLocationView({
       {/* Cards de grade por local */}
       {displayedGroups.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-          Nenhum local encontrado com professores atribuídos.
+          {overlayLocationsMode
+            ? 'Selecione um ou mais locais nas pílulas acima para visualizar suas grades sobrepostas neste quadro.'
+            : 'Nenhum local encontrado com professores atribuídos.'}
         </div>
       ) : (
         displayedGroups.map((group) => {
-          const theme = group.isUnassigned
-            ? {
-                badge: 'bg-amber-50/95 text-amber-950 border-amber-300',
-                dot: 'bg-amber-500',
-              }
-            : getLocationColorTheme(group.label, allAvailableLocationTags);
+          const targetKeys =
+            group.overlayKeys && group.overlayKeys.length > 0
+              ? group.overlayKeys
+              : [group.key];
+          const isMultiOverlay = Boolean(
+            group.overlayKeys && group.overlayKeys.length > 0
+          );
+          const isMultiLocations = targetKeys.length > 1;
+          const theme =
+            isMultiOverlay && isMultiLocations
+              ? {
+                  badge: 'bg-violet-50/95 text-violet-950 border-violet-300',
+                  dot: 'bg-violet-600',
+                }
+              : group.isUnassigned
+                ? {
+                    badge: 'bg-amber-50/95 text-amber-950 border-amber-300',
+                    dot: 'bg-amber-500',
+                  }
+                : getLocationColorTheme(
+                    isMultiOverlay && group.overlaySubGroups?.[0]
+                      ? group.overlaySubGroups[0].label
+                      : group.label,
+                    allAvailableLocationTags
+                  );
 
           const isMergedForThisLocation = isLocationMerged(group.key);
           const locRoomConflictsCount = group.isUnassigned
             ? 0
-            : allRoomConflicts.filter(
-                (rc) => rc.location.toLowerCase() === group.label.toLowerCase()
+            : allRoomConflicts.filter((rc) =>
+                targetKeys.some(
+                  (k) =>
+                    k !== '__none__' &&
+                    rc.location.toLowerCase() === k.toLowerCase()
+                )
               ).length;
           const locTeacherOverlapsCount = group.teachers.reduce(
             (sum, t) => sum + (teacherOverlapsMap.get(t.id)?.length ?? 0),
@@ -2987,9 +3348,11 @@ export function AdminByLocationView({
           // Quando um local vazio é selecionado ou "Ocultar faixas vazias" é desmarcado, exibe todos os horários para alocação direta
           const showAllSlotsForRoom =
             !onlyOccupiedRows ||
-            (selectedLocation !== 'all' && group.teachers.length === 0);
+            (!isMultiOverlay &&
+              selectedLocation !== 'all' &&
+              group.teachers.length === 0);
 
-          // Segmentos com aulas neste local (ou todos os selecionados quando showAllSlotsForRoom for verdadeiro)
+          // Segmentos com aulas neste(s) local(is) (ou todos os selecionados quando showAllSlotsForRoom for verdadeiro)
           const segmentBlocks = segmentsToInspect
             .map((seg) => {
               const slots = showAllSlotsForRoom
@@ -2999,7 +3362,9 @@ export function AdminByLocationView({
                       group.teachers.some(
                         (t) =>
                           (t.availability[seg.key]?.[d.key] ?? []).includes(slot.id) &&
-                          teacherSlotMatchesLocation(t, group.key, seg.key, d.key, slot.id) &&
+                          targetKeys.some((lk) =>
+                            teacherSlotMatchesLocation(t, lk, seg.key, d.key, slot.id)
+                          ) &&
                           slotMatchesAgrupadaGrupoFilter(
                             t,
                             seg.key,
@@ -3032,9 +3397,38 @@ export function AdminByLocationView({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`h-3 w-3 rounded-full shrink-0 ${theme.dot}`} />
-                    {!group.isUnassigned &&
-                    onRenameLocationTag &&
-                    editingLocKey === `card:${group.key}` ? (
+                    {isMultiOverlay ? (
+                      <>
+                        <h3 className="text-sm sm:text-base font-bold flex items-center gap-1.5">
+                          <span>
+                            {isMultiLocations
+                              ? 'Locais sobrepostos:'
+                              : 'Local selecionado:'}
+                          </span>
+                        </h3>
+                        {group.overlaySubGroups?.map((sg) => {
+                          const sgTheme = sg.isUnassigned
+                            ? {
+                                badge: 'bg-amber-100 text-amber-950 border-amber-300',
+                                dot: 'bg-amber-500',
+                              }
+                            : getLocationColorTheme(sg.label, allAvailableLocationTags);
+                          return (
+                            <span
+                              key={sg.key}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold shadow-2xs ${sgTheme.badge}`}
+                            >
+                              <span
+                                className={`h-2 w-2 rounded-full shrink-0 ${sgTheme.dot}`}
+                              />
+                              {sg.label}
+                            </span>
+                          );
+                        })}
+                      </>
+                    ) : !group.isUnassigned &&
+                      onRenameLocationTag &&
+                      editingLocKey === `card:${group.key}` ? (
                       <form
                         onSubmit={async (e) => {
                           e.preventDefault();
@@ -3231,6 +3625,8 @@ export function AdminByLocationView({
                 <div className="rounded-b-2xl overflow-hidden print-scroll-reset">
                   <OverlaidLocationTimeline
                     locationKey={group.key}
+                    locationKeys={group.overlayKeys}
+                    allAvailableLocationTags={allAvailableLocationTags}
                     groupTeachers={group.teachers}
                     allTeachers={teachers}
                     isUnassigned={group.isUnassigned}
@@ -3408,12 +3804,14 @@ export function AdminByLocationView({
                                           (t.availability[seg.key]?.[day.key] ?? []).includes(
                                             slot.id
                                           ) &&
-                                          teacherSlotMatchesLocation(
-                                            t,
-                                            group.key,
-                                            seg.key,
-                                            day.key,
-                                            slot.id
+                                          targetKeys.some((lk) =>
+                                            teacherSlotMatchesLocation(
+                                              t,
+                                              lk,
+                                              seg.key,
+                                              day.key,
+                                              slot.id
+                                            )
                                           ) &&
                                           slotMatchesAgrupadaGrupoFilter(
                                             t,
@@ -3431,25 +3829,98 @@ export function AdminByLocationView({
                                               .length > 0)
                                       );
 
-                                      const crossDiffTeacherConflicts =
-                                        !group.isUnassigned && teachersInSlot.length > 0
-                                          ? getOverlappingRoomTeachers(
+                                      const concreteLocsByTeacher = new Map<string, string[]>();
+                                      for (const t of teachersInSlot) {
+                                        const cLocs = getEffectiveSlotLocations(
+                                          t,
+                                          seg.key,
+                                          day.key,
+                                          slot.id
+                                        ).filter((loc) =>
+                                          targetKeys.some(
+                                            (k) =>
+                                              k !== '__none__' &&
+                                              k.toLowerCase() === loc.toLowerCase()
+                                          )
+                                        );
+                                        concreteLocsByTeacher.set(t.id, cLocs);
+                                      }
+
+                                      const hasSameConcreteRoom = (aId: string, bId: string) => {
+                                        const aLocs = concreteLocsByTeacher.get(aId) ?? [];
+                                        const bLocs = concreteLocsByTeacher.get(bId) ?? [];
+                                        return aLocs.some((la) =>
+                                          bLocs.some((lb) => lb.toLowerCase() === la.toLowerCase())
+                                        );
+                                      };
+
+                                      const sameSlotRoomConflictIds = new Set<string>();
+                                      if (!group.isUnassigned) {
+                                        for (let i = 0; i < teachersInSlot.length; i++) {
+                                          for (let j = i + 1; j < teachersInSlot.length; j++) {
+                                            if (
+                                              hasSameConcreteRoom(
+                                                teachersInSlot[i].id,
+                                                teachersInSlot[j].id
+                                              )
+                                            ) {
+                                              sameSlotRoomConflictIds.add(teachersInSlot[i].id);
+                                              sameSlotRoomConflictIds.add(teachersInSlot[j].id);
+                                            }
+                                          }
+                                        }
+                                      }
+
+                                      const crossDiffTeacherConflicts = (() => {
+                                        if (group.isUnassigned || teachersInSlot.length === 0) {
+                                          return [];
+                                        }
+                                        const seen = new Set<string>();
+                                        const list: Array<{
+                                          teacher: TeacherRecord;
+                                          segmentName: string;
+                                          slotLabel: string;
+                                          conflictWithIds: Set<string>;
+                                        }> = [];
+                                        for (const ts of teachersInSlot) {
+                                          const cLocs = concreteLocsByTeacher.get(ts.id) ?? [];
+                                          for (const cLoc of cLocs) {
+                                            const overlaps = getOverlappingRoomTeachers(
                                               group.teachers,
-                                              group.key,
+                                              cLoc,
                                               seg.key,
                                               day.key,
                                               slot.startMinutes,
                                               slot.endMinutes,
                                               slot.id
-                                            ).filter((c) =>
-                                              teachersInSlot.some(
-                                                (ts) => ts.id !== c.teacher.id
-                                              )
-                                            )
-                                          : [];
+                                            );
+                                            for (const ov of overlaps) {
+                                              if (ov.teacher.id === ts.id) continue;
+                                              const sig = `${ov.teacher.id}|${ov.segmentName}|${ov.slotLabel}`;
+                                              if (!seen.has(sig)) {
+                                                seen.add(sig);
+                                                list.push({
+                                                  ...ov,
+                                                  conflictWithIds: new Set([ts.id]),
+                                                });
+                                              } else {
+                                                const existing = list.find(
+                                                  (x) =>
+                                                    `${x.teacher.id}|${x.segmentName}|${x.slotLabel}` ===
+                                                    sig
+                                                );
+                                                existing?.conflictWithIds.add(ts.id);
+                                              }
+                                            }
+                                          }
+                                        }
+                                        return list;
+                                      })();
 
                                       const crossAnyInRoom =
-                                        !group.isUnassigned && teachersInSlot.length === 0
+                                        !group.isUnassigned &&
+                                        !isMultiLocations &&
+                                        teachersInSlot.length === 0
                                           ? getOverlappingRoomTeachers(
                                               group.teachers,
                                               group.key,
@@ -3463,7 +3934,7 @@ export function AdminByLocationView({
 
                                       const hasRoomConflict =
                                         !group.isUnassigned &&
-                                        (teachersInSlot.length > 1 ||
+                                        (sameSlotRoomConflictIds.size > 0 ||
                                           crossDiffTeacherConflicts.length > 0);
 
                                       const hasTeacherOverlapInCell =
@@ -3553,10 +4024,17 @@ export function AdminByLocationView({
                                                 seg.key,
                                                 day.key,
                                                 slot.id,
-                                                group.isUnassigned ? undefined : group.label,
+                                                group.isUnassigned || isMultiLocations
+                                                  ? undefined
+                                                  : group.label,
                                                 undefined,
                                                 {
-                                                  locationKeyFilter: group.key,
+                                                  locationKeyFilter: isMultiLocations
+                                                    ? undefined
+                                                    : group.key,
+                                                  locationKeysFilter: isMultiLocations
+                                                    ? targetKeys
+                                                    : undefined,
                                                   useFilters: true,
                                                 }
                                               )
@@ -3568,10 +4046,17 @@ export function AdminByLocationView({
                                                   seg.key,
                                                   day.key,
                                                   slot.id,
-                                                  group.isUnassigned ? undefined : group.label,
+                                                  group.isUnassigned || isMultiLocations
+                                                    ? undefined
+                                                    : group.label,
                                                   undefined,
                                                   {
-                                                    locationKeyFilter: group.key,
+                                                    locationKeyFilter: isMultiLocations
+                                                      ? undefined
+                                                      : group.key,
+                                                    locationKeysFilter: isMultiLocations
+                                                      ? targetKeys
+                                                      : undefined,
                                                     useFilters: true,
                                                   }
                                                 );
@@ -3711,6 +4196,11 @@ export function AdminByLocationView({
                                                       day.key,
                                                       slot.id
                                                     );
+                                                    const tConcreteLocs =
+                                                      concreteLocsByTeacher.get(t.id) ?? [];
+                                                    const tIsUnassigned =
+                                                      tConcreteLocs.length === 0 &&
+                                                      targetKeys.includes('__none__');
                                                     const tSelfOverlap =
                                                       getCellOverlaps(
                                                         teacherOverlapsMap.get(t.id) ?? [],
@@ -3720,11 +4210,9 @@ export function AdminByLocationView({
                                                       ).length > 0;
                                                     const tRoomConflict =
                                                       !group.isUnassigned &&
-                                                      (teachersInSlot.some(
-                                                        (other) => other.id !== t.id
-                                                      ) ||
-                                                        crossDiffTeacherConflicts.some(
-                                                          (c) => c.teacher.id !== t.id
+                                                      (sameSlotRoomConflictIds.has(t.id) ||
+                                                        crossDiffTeacherConflicts.some((c) =>
+                                                          c.conflictWithIds.has(t.id)
                                                         ));
                                                     const displayLabel = getCellDisplayLabel(
                                                        t,
@@ -3734,7 +4222,21 @@ export function AdminByLocationView({
                                                        cellColorMode === 'subject'
                                                          ? getSubjectColorTheme(t.subjects)
                                                          : null;
-                                                     const chipTheme = subjTheme ?? theme;
+                                                     const locChipTheme = tIsUnassigned
+                                                       ? {
+                                                           badge:
+                                                             'bg-amber-50 text-amber-950 border-amber-300',
+                                                           dot: 'bg-amber-500',
+                                                         }
+                                                       : tConcreteLocs.length > 0
+                                                         ? getLocationColorTheme(
+                                                             tConcreteLocs[0],
+                                                             allAvailableLocationTags
+                                                           )
+                                                         : theme;
+                                                     const chipTheme =
+                                                       subjTheme ??
+                                                       (isMultiLocations ? locChipTheme : theme);
                                                      return (
                                                        <span
                                                          key={t.id}
@@ -3776,19 +4278,27 @@ export function AdminByLocationView({
                                                               seg.key,
                                                               day.key,
                                                               slot.id,
-                                                              group.isUnassigned
-                                                                ? undefined
-                                                                : group.label,
+                                                              tConcreteLocs[0] ??
+                                                                (group.isUnassigned || isMultiLocations
+                                                                  ? undefined
+                                                                  : group.label),
                                                               undefined,
                                                               {
                                                                 focusTeacherId: t.id,
-                                                                locationKeyFilter: group.key,
+                                                                locationKeyFilter: isMultiLocations
+                                                                  ? undefined
+                                                                  : group.key,
+                                                                locationKeysFilter: isMultiLocations
+                                                                  ? targetKeys
+                                                                  : undefined,
                                                                 useFilters: true,
                                                               }
                                                             );
                                                          }}
                                                          className={`inline-flex items-center gap-1 max-w-full truncate rounded-md border px-1.5 py-0.5 text-[11px] font-semibold cursor-grab active:cursor-grabbing transition hover:brightness-95 print-chip ${chipTheme.badge} ${
-                                                           group.isUnassigned ? 'border-dashed' : ''
+                                                           group.isUnassigned || tIsUnassigned
+                                                             ? 'border-dashed'
+                                                             : ''
                                                          } ${
                                                            tRoomConflict
                                                              ? 'ring-1 ring-rose-500'
@@ -3796,12 +4306,16 @@ export function AdminByLocationView({
                                                                ? 'ring-1 ring-amber-500'
                                                                : ''
                                                          }`}
-                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${group.isUnassigned ? ' • Sem sala (disponível, precisa ter uma sala — não ocupa local)' : ''}${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para editar esta célula`}
+                                                         title={`${t.name}${slotGroup ? ` [${slotGroup}]` : ''} (${t.subjects})${tConcreteLocs.length > 0 ? ` • ${tConcreteLocs.join(', ')}` : ''}${group.isUnassigned || tIsUnassigned ? ' • Sem sala (disponível, precisa ter uma sala — não ocupa local)' : ''}${tRoomConflict ? ' • CONFLITO DE SALA' : ''}${tSelfOverlap ? ' • SOBREPOSIÇÃO DO PROFESSOR' : ''} • Arraste para mudar de horário ou clique para editar esta célula`}
                                                        >
                                                          <GripVertical className="h-2.5 w-2.5 opacity-45 shrink-0 no-print" />
                                                          <span
                                                            className={`h-2 w-2 rounded-full shrink-0 ${
-                                                             subjTheme ? theme.dot : chipTheme.dot
+                                                             subjTheme
+                                                               ? isMultiLocations
+                                                                 ? locChipTheme.dot
+                                                                 : theme.dot
+                                                               : chipTheme.dot
                                                            }`}
                                                          />
                                                         <span className="truncate print-chip">
@@ -3810,7 +4324,27 @@ export function AdminByLocationView({
                                                         {slotGroup && (
                                                           <GroupTagBadge value={slotGroup} size="xs" />
                                                         )}
-                                                        {group.isUnassigned && (
+                                                        {isMultiLocations &&
+                                                          tConcreteLocs.map((loc) => {
+                                                            const lTheme = getLocationColorTheme(
+                                                              loc,
+                                                              allAvailableLocationTags
+                                                            );
+                                                            return (
+                                                              <span
+                                                                key={loc}
+                                                                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.2 text-[8.5px] font-bold border bg-white/85 shrink-0 ${lTheme.badge}`}
+                                                              >
+                                                                <span
+                                                                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${lTheme.dot}`}
+                                                                />
+                                                                <span className="truncate max-w-[72px]">
+                                                                  {loc}
+                                                                </span>
+                                                              </span>
+                                                            );
+                                                          })}
+                                                        {(group.isUnassigned || tIsUnassigned) && (
                                                           <span className="rounded bg-amber-200/95 border border-amber-400/80 px-1 py-0.2 text-[8.5px] font-bold text-amber-950 leading-none shrink-0">
                                                             Sem sala
                                                           </span>

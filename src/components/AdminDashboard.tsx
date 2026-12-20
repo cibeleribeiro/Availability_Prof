@@ -510,6 +510,7 @@ export function AdminDashboard({
     slotId: string;
     preferredLocation?: string;
     locationKeyFilter?: string;
+    locationKeysFilter?: string[];
     focusTeacherId?: string;
     useFilters?: boolean;
   } | null>(null);
@@ -1282,6 +1283,23 @@ export function AdminDashboard({
     const q = selectedCellRef.useFilters ? searchQuery.trim().toLowerCase() : '';
     const cellTeachers = slotTeachersAll.filter((t) => {
       if (
+        selectedCellRef.locationKeysFilter &&
+        selectedCellRef.locationKeysFilter.length > 0
+      ) {
+        if (
+          !selectedCellRef.locationKeysFilter.some((lk) =>
+            teacherSlotMatchesLocation(
+              t,
+              lk,
+              selectedCellRef.segment,
+              selectedCellRef.day,
+              selectedCellRef.slotId
+            )
+          )
+        ) {
+          return false;
+        }
+      } else if (
         selectedCellRef.locationKeyFilter &&
         !teacherSlotMatchesLocation(
           t,
@@ -1359,6 +1377,7 @@ export function AdminDashboard({
       availableTeachers: displayedTeachers,
       isFocusedSingleTeacher: Boolean(selectedCellRef.focusTeacherId),
       locationKeyFilter: selectedCellRef.locationKeyFilter,
+      locationKeysFilter: selectedCellRef.locationKeysFilter,
       preferredLocation: selectedCellRef.preferredLocation,
     };
   }, [
@@ -4309,6 +4328,7 @@ export function AdminDashboard({
               preferredLocation,
               focusTeacherId: options?.focusTeacherId,
               locationKeyFilter: options?.locationKeyFilter,
+              locationKeysFilter: options?.locationKeysFilter,
               useFilters: options?.useFilters,
             });
           }}
@@ -4367,6 +4387,7 @@ export function AdminDashboard({
               preferredLocation,
               focusTeacherId: options?.focusTeacherId,
               locationKeyFilter: options?.locationKeyFilter,
+              locationKeysFilter: options?.locationKeysFilter,
               useFilters: options?.useFilters,
             });
           }}
@@ -5218,21 +5239,40 @@ export function AdminDashboard({
                   >
                     {SEGMENTS[selectedCellData.segment].name}
                   </span>
-                  {selectedCellData.locationKeyFilter && (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                        selectedCellData.locationKeyFilter === '__unassigned__' ||
+                  {selectedCellData.locationKeysFilter &&
+                  selectedCellData.locationKeysFilter.length > 0 ? (
+                    selectedCellData.locationKeysFilter.map((lk) => (
+                      <span
+                        key={lk}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                          lk === '__unassigned__' || lk === '__none__'
+                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                            : 'border-violet-200 bg-violet-50 text-violet-900'
+                        }`}
+                      >
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        {lk === '__unassigned__' || lk === '__none__'
+                          ? 'Sem sala (precisa definir)'
+                          : lk}
+                      </span>
+                    ))
+                  ) : (
+                    selectedCellData.locationKeyFilter && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                          selectedCellData.locationKeyFilter === '__unassigned__' ||
+                          selectedCellData.locationKeyFilter === '__none__'
+                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        {selectedCellData.locationKeyFilter === '__unassigned__' ||
                         selectedCellData.locationKeyFilter === '__none__'
-                          ? 'border-amber-300 bg-amber-50 text-amber-900'
-                          : 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      }`}
-                    >
-                      <MapPin className="h-3 w-3 shrink-0" />
-                      {selectedCellData.locationKeyFilter === '__unassigned__' ||
-                      selectedCellData.locationKeyFilter === '__none__'
-                        ? 'Sem sala (precisa definir)'
-                        : selectedCellData.locationKeyFilter}
-                    </span>
+                          ? 'Sem sala (precisa definir)'
+                          : selectedCellData.locationKeyFilter}
+                      </span>
+                    )
                   )}
                 </div>
                 <h3 className="mt-1 text-base font-bold text-slate-900">
@@ -5308,11 +5348,19 @@ export function AdminDashboard({
                   (rc) =>
                     (visibleIds.has(rc.teacherA.id) ||
                       visibleIds.has(rc.teacherB.id)) &&
-                    (!selectedCellData.locationKeyFilter ||
-                      selectedCellData.locationKeyFilter === '__unassigned__' ||
-                      selectedCellData.locationKeyFilter === '__none__' ||
-                      rc.location.toLowerCase() ===
-                        selectedCellData.locationKeyFilter.toLowerCase())
+                    (selectedCellData.locationKeysFilter &&
+                    selectedCellData.locationKeysFilter.length > 0
+                      ? selectedCellData.locationKeysFilter.some(
+                          (lk) =>
+                            lk !== '__unassigned__' &&
+                            lk !== '__none__' &&
+                            rc.location.toLowerCase() === lk.toLowerCase()
+                        )
+                      : !selectedCellData.locationKeyFilter ||
+                        selectedCellData.locationKeyFilter === '__unassigned__' ||
+                        selectedCellData.locationKeyFilter === '__none__' ||
+                        rc.location.toLowerCase() ===
+                          selectedCellData.locationKeyFilter.toLowerCase())
                 );
                 if (cellRoomConflicts.length === 0) return null;
                 return (
