@@ -470,13 +470,18 @@ export function AdminTeacherScheduleModal({
       const uniqueParts = Array.from(
         new Map(parts.map((p) => [p.toLowerCase(), p])).values()
       );
-      for (const part of uniqueParts) {
-        await onCreateGroupSigla(part);
-      }
       setDraftSlotGroups((prev) => ({
         ...prev,
         [key]: uniqueParts.join(', '),
       }));
+      const knownLower = new Set(
+        availableGroupSiglas.map((s) => s.trim().toLowerCase())
+      );
+      for (const part of uniqueParts) {
+        if (!knownLower.has(part.toLowerCase())) {
+          await onCreateGroupSigla(part);
+        }
+      }
     } else {
       setDraftSlotGroups((prev) => {
         const next = { ...prev };

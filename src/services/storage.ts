@@ -707,9 +707,14 @@ export async function setTeacherSlotGroup(
     const parts = splitGroupTags(clean);
     const dedupedParts = normalizeLocations(parts);
     nextGroups[key] = dedupedParts.join(', ');
-    // Garante que cada sigla individual fique disponível no catálogo da página
+    const knownLower = new Set(
+      readLocalGroupSiglas().map((s) => s.trim().toLowerCase())
+    );
+    // Garante que cada sigla nova fique disponível no catálogo da página
     for (const part of dedupedParts) {
-      await addGroupSigla(part);
+      if (!knownLower.has(part.toLowerCase())) {
+        await addGroupSigla(part);
+      }
     }
   } else {
     delete nextGroups[key];
